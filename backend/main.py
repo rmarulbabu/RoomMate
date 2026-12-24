@@ -50,7 +50,7 @@ logger = logging.getLogger("roommate")
 _DEV_SECRET = "dev-only-change-me-in-production"
 JWT_SECRET = os.getenv("JWT_SECRET", _DEV_SECRET)
 JWT_ALGORITHM = "HS256"
-JWT_EXPIRY_DAYS = int(os.getenv("JWT_EXPIRY_DAYS", "7"))
+JWT_EXPIRY_DAYS = int(os.getenv("JWT_EXPIRY_DAYS", "30"))
 _ENV = os.getenv("ENVIRONMENT", os.getenv("ENV", "development")).lower()
 if JWT_SECRET == _DEV_SECRET:
     if _ENV in ("production", "prod"):
@@ -527,14 +527,21 @@ def google_login(payload: GoogleIn, db: Session = Depends(get_db)):
     email = info.get("email", "").lower()
     if not email:
         raise HTTPException(status_code=401, detail="Google account has no email")
-    user = db.query(User).filter(User.email == email).first()
+    user = db.query(User).filter(User.email.ilike(email)).first()
     if not user:
-        user = User(name=info.get("name") or email.split("@")[0], email=email,
+        name = (info.get("name") or email.split("@")[0]).strip()[:100] or "RoomMate User"
+        user = User(name=name, email=email,
                     password_hash=hash_password(secrets.token_urlsafe(32)))
         db.add(user)
-        db.commit()
+        try:
+            db.commit()
+        except Exception:
+            db.rollback()
+            user = db.query(User).filter(User.email.ilike(email)).first()
+            if not user:
+                raise HTTPException(status_code=500, detail="Could not create account. Try again.")
         db.refresh(user)
-    return {"token": create_token(user), "user": user_dict(db, user)}
+    return {"token": create_token(user), "user": user_dict(db, user, include_room=True)}
 
 
 @app.get("/api/auth/me")
