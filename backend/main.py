@@ -1322,7 +1322,22 @@ def _gemini(prompt: str) -> str:
         raise HTTPException(status_code=503, detail="AI not configured yet")
     body = _json.dumps({"contents": [{"parts": [{"text": prompt}]}]}).encode()
     last_err = None
-    for model in ("gemini-3.8-flash", "gemini-2.5-flash", "gemini-2.5-flash-lite"):
+    models = ["gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-3.5-flash"]
+    try:
+        req = urllib.request.Request(
+            "https://generativelanguage.googleapis.com/v1beta/models?pageSize=100",
+            headers={"x-goog-api-key": key})
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            listed = _json.loads(resp.read().decode()).get("models", [])
+        found = [m["name"].split("/")[-1] for m in listed
+                 if "flash" in m.get("name", "")
+                 and "generateContent" in m.get("supportedGenerationMethods", [])]
+        if found:
+            models = sorted(found, reverse=True)
+        print("Gemini models:", models[:8], flush=True)
+    except Exception as exc:
+        print("Gemini list error:", str(exc)[:200], flush=True)
+    for model in models[:5]:
         url = ("https://generativelanguage.googleapis.com/v1beta/models/"
                + model + ":generateContent")
         req = urllib.request.Request(url, data=body, headers={
