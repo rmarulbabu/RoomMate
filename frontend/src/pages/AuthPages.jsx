@@ -22,6 +22,18 @@ function Shell({ title, subtitle, children, footer }) {
           {children}
         </div>
         <p className="mt-5 text-center text-sm text-slate-500">{footer}</p>
+        <div className="mt-6 rounded-2xl border border-slate-200 bg-white/70 px-5 py-4 text-center">
+          <p className="text-xs uppercase tracking-wide text-slate-400">Developed by</p>
+          <p className="mt-1 font-bold text-navy-900">R. Arulbabu</p>
+          <p className="text-xs text-slate-500">Python Full Stack Developer</p>
+          <p className="mt-2 text-xs font-semibold text-brand-700">
+            <a href="https://github.com/rmarulbabu" target="_blank" rel="noreferrer" className="hover:underline">GitHub</a>
+            <span className="mx-2 text-slate-300">|</span>
+            <a href="https://linkedin.com/in/rmarulbabu" target="_blank" rel="noreferrer" className="hover:underline">LinkedIn</a>
+            <span className="mx-2 text-slate-300">|</span>
+            <a href="https://codebyarul.onrender.com" target="_blank" rel="noreferrer" className="hover:underline">Portfolio</a>
+          </p>
+        </div>
       </div>
     </div>
   )

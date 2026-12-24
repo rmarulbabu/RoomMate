@@ -127,6 +127,9 @@ export default function Layout() {
             </div>
           </div>
         )}
+        {(!collapsed || mobile) && (
+          <p className="px-2 pb-2 pt-1 text-[11px] text-slate-500">© 2026 RoomMate · by R. Arulbabu</p>
+        )}
         <button onClick={doLogout} className={`flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium text-slate-400 transition hover:bg-red-500/10 hover:text-red-400 ${collapsed && !mobile ? 'justify-center' : ''}`}>
           <LogOut size={19} /> {(!collapsed || mobile) && 'Logout'}
         </button>

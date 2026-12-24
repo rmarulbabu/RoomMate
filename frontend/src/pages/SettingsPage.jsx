@@ -86,6 +86,23 @@ export default function SettingsPage() {
           </dl>
           <button onClick={() => { logout(); navigate('/login') }} className="btn-danger mt-7 w-full"><LogOut size={16} /> Logout</button>
         </section>
+
+        <section className="card h-fit p-6">
+          <h2 className="mb-1 font-bold text-navy-900">About RoomMate</h2>
+          <p className="text-sm text-slate-500">Smart Food &amp; Expense Tracker · Version 1.0</p>
+          <div className="mt-5 border-t border-slate-100 pt-5">
+            <p className="text-xs uppercase tracking-wide text-slate-400">Designed &amp; Developed by</p>
+            <p className="mt-1 text-lg font-bold text-navy-900">R. Arulbabu</p>
+            <p className="text-sm text-slate-500">Python Full Stack Developer · Coimbatore, India</p>
+            <p className="mt-3 text-sm font-semibold text-brand-700">
+              <a href="https://github.com/rmarulbabu" target="_blank" rel="noreferrer" className="hover:underline">GitHub</a>
+              <span className="mx-2 text-slate-300">|</span>
+              <a href="https://linkedin.com/in/rmarulbabu" target="_blank" rel="noreferrer" className="hover:underline">LinkedIn</a>
+              <span className="mx-2 text-slate-300">|</span>
+              <a href="https://codebyarul.onrender.com" target="_blank" rel="noreferrer" className="hover:underline">Portfolio</a>
+            </p>
+          </div>
+        </section>
       </div>
     </div>
   )
