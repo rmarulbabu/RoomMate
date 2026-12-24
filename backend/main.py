@@ -1322,7 +1322,7 @@ def _gemini(prompt: str) -> str:
         raise HTTPException(status_code=503, detail="AI not configured yet")
     body = _json.dumps({"contents": [{"parts": [{"text": prompt}]}]}).encode()
     last_err = None
-    for model in ("gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash"):
+    for model in ("gemini-3.8-flash", "gemini-2.5-flash", "gemini-2.5-flash-lite"):
         url = ("https://generativelanguage.googleapis.com/v1beta/models/"
                + model + ":generateContent")
         req = urllib.request.Request(url, data=body, headers={
