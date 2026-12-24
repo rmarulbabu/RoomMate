@@ -1,0 +1,31 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+body { @apply bg-slate-50 text-navy-900 antialiased; }
+* { -webkit-tap-highlight-color: transparent; }
+
+@layer components {
+  .card { @apply bg-white rounded-2xl border border-slate-200/80 shadow-card; }
+  .btn-primary { @apply inline-flex items-center justify-center gap-2 rounded-xl bg-navy-800 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-navy-700 active:scale-[.98] disabled:opacity-60 disabled:pointer-events-none; }
+  .btn-green { @apply inline-flex items-center justify-center gap-2 rounded-xl bg-brand-600 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-brand-700 active:scale-[.98] disabled:opacity-60 disabled:pointer-events-none; }
+  .btn-ghost { @apply inline-flex items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm font-semibold text-navy-800 transition hover:bg-slate-50 hover:border-slate-300 active:scale-[.98] disabled:opacity-60; }
+  .btn-danger { @apply inline-flex items-center justify-center gap-2 rounded-xl bg-red-600 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-red-700 active:scale-[.98] disabled:opacity-60; }
+  .input { @apply w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm text-navy-900 outline-none transition placeholder:text-slate-400 focus:border-brand-500 focus:ring-4 focus:ring-brand-500/10; }
+  .label { @apply block text-xs font-semibold uppercase tracking-wide text-slate-500 mb-1.5; }
+  .icon-btn { @apply inline-flex h-9 w-9 items-center justify-center rounded-lg text-slate-500 transition hover:bg-slate-100 hover:text-navy-800; }
+}
+
+@keyframes toast-in { from { opacity:0; transform: translateY(8px) scale(.98);} to { opacity:1; transform:none;} }
+.toast-in { animation: toast-in .22s ease both; }
+@keyframes fade-in { from {opacity:0} to {opacity:1} }
+.fade-in { animation: fade-in .2s ease both; }
+
+@media print {
+  .no-print { display: none !important; }
+  body { background: #fff !important; }
+  main { padding: 0 !important; margin: 0 !important; }
+  .card { box-shadow: none !important; break-inside: avoid; }
+  .print-only { display: block !important; }
+}
+.print-only { display: none; }
