@@ -1,0 +1,13 @@
+{
+  "name": "RoomMate - Smart Food & Expense Tracker",
+  "short_name": "RoomMate",
+  "description": "Track room food fund, contributions and daily expenses with your roommates.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#ffffff",
+  "theme_color": "#0B2A5B",
+  "icons": [
+    {"src": "/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable"},
+    {"src": "/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable"}
+  ]
+}
