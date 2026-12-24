@@ -1496,7 +1496,8 @@ def _send_push(db, user_ids, title, body):
 def push_daily_check(db: Session = Depends(get_db)):
     """Called by a daily scheduler: if a room added no expense today,
     push a reminder to all its members (once per day per room)."""
-    today = date.today()
+    from datetime import timezone as _tz
+    today = datetime.now(_tz(timedelta(hours=5, minutes=30))).date()  # IST
     sent_total, rooms_notified = 0, 0
     for room in db.query(Room).all():
         has_expense = (db.query(Expense)
