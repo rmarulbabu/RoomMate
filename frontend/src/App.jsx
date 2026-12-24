@@ -1,3 +1,4 @@
+import { useEffect, useState } from 'react'
 import { Navigate, Route, Routes } from 'react-router-dom'
 import { useAuth } from './context/AuthContext'
 import Layout from './components/Layout'
@@ -32,8 +33,34 @@ function PublicOnly({ children }) {
   return children
 }
 
+function Splash() {
+  const [hide, setHide] = useState(false)
+  const [gone, setGone] = useState(false)
+  useEffect(() => {
+    const t1 = setTimeout(() => setHide(true), 2400)
+    const t2 = setTimeout(() => setGone(true), 2950)
+    return () => { clearTimeout(t1); clearTimeout(t2) }
+  }, [])
+  if (gone) return null
+  return (
+    <div className={`splash ${hide ? 'hide' : ''}`} aria-hidden="true">
+      <div className="splash-logo-wrap">
+        <div className="splash-ring" />
+        <img src="/logo.png" alt="" className="splash-logo" />
+        <div className="splash-shine" />
+      </div>
+      <p className="splash-title">Room<span>Mate</span></p>
+      <p className="splash-sub">Smart Food &amp; Expense Tracker</p>
+      <div className="splash-bar"><i /></div>
+      <p className="splash-dev">Developed by R. Arulbabu</p>
+    </div>
+  )
+}
+
 export default function App() {
   return (
+    <>
+    <Splash />
     <Routes>
       <Route path="/login" element={<PublicOnly><LoginPage /></PublicOnly>} />
       <Route path="/register" element={<PublicOnly><RegisterPage /></PublicOnly>} />
@@ -49,5 +76,6 @@ export default function App() {
       </Route>
       <Route path="*" element={<Navigate to="/" replace />} />
     </Routes>
+    </>
   )
 }
