@@ -1331,9 +1331,16 @@ def _gemini(prompt: str) -> str:
             with urllib.request.urlopen(req, timeout=30) as resp:
                 data = _json.loads(resp.read().decode())
             return data["candidates"][0]["content"]["parts"][0]["text"].strip()
-        except Exception as exc:
-            last_err = exc
+        except urllib.error.HTTPError as exc:
+            try:
+                last_err = exc.read().decode()[:300]
+            except Exception:
+                last_err = str(exc)
             continue
+        except Exception as exc:
+            last_err = str(exc)[:300]
+            continue
+    print("Gemini error:", last_err, flush=True)
     raise HTTPException(status_code=502, detail="AI service busy. Try again.")
 
 
