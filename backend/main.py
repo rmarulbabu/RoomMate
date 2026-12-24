@@ -8,6 +8,10 @@ Auth is a Bearer JWT from POST /api/auth/register or /api/auth/login.
 """
 import logging
 import os
+import secrets
+import urllib.parse
+import urllib.request
+import json as _json
 import re
 import secrets
 import string
@@ -156,6 +160,10 @@ class RegisterIn(BaseModel):
         if not v:
             raise ValueError("Name is required")
         return v
+
+
+class GoogleIn(BaseModel):
+    credential: str
 
 
 class LoginIn(BaseModel):
@@ -499,6 +507,33 @@ def login(payload: LoginIn, db: Session = Depends(get_db)):
     user = db.query(User).filter(User.email == payload.email).first()
     if not user or not verify_password(payload.password, user.password_hash):
         raise HTTPException(status_code=401, detail="Invalid email or password")
+    return {"token": create_token(user), "user": user_dict(db, user)}
+
+
+@app.post("/api/auth/google")
+def google_login(payload: GoogleIn, db: Session = Depends(get_db)):
+    client_id = os.getenv("GOOGLE_CLIENT_ID", "")
+    if not client_id:
+        raise HTTPException(status_code=503, detail="Google login not configured")
+    url = "https://oauth2.googleapis.com/tokeninfo?" + urllib.parse.urlencode(
+        {"id_token": payload.credential})
+    try:
+        with urllib.request.urlopen(url, timeout=10) as resp:
+            info = _json.loads(resp.read().decode())
+    except Exception:
+        raise HTTPException(status_code=401, detail="Invalid Google token")
+    if info.get("aud") != client_id or info.get("email_verified") not in ("true", True):
+        raise HTTPException(status_code=401, detail="Invalid Google token")
+    email = info.get("email", "").lower()
+    if not email:
+        raise HTTPException(status_code=401, detail="Google account has no email")
+    user = db.query(User).filter(User.email == email).first()
+    if not user:
+        user = User(name=info.get("name") or email.split("@")[0], email=email,
+                    password_hash=hash_password(secrets.token_urlsafe(32)))
+        db.add(user)
+        db.commit()
+        db.refresh(user)
     return {"token": create_token(user), "user": user_dict(db, user)}
 
 

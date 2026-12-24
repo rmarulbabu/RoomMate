@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { Home, Loader2 } from 'lucide-react'
 import { useAuth } from '../context/AuthContext'
@@ -28,6 +28,40 @@ function Shell({ title, subtitle, children, footer }) {
   )
 }
 
+
+function GoogleButton() {
+  const { googleLogin } = useAuth(); const toast = useToast(); const navigate = useNavigate()
+  const ref = useRef(null)
+  const clientId = import.meta.env.VITE_GOOGLE_CLIENT_ID
+  useEffect(() => {
+    if (!clientId || !ref.current) return
+    const render = () => {
+      if (!window.google?.accounts?.id) return
+      window.google.accounts.id.initialize({
+        client_id: clientId,
+        callback: async (res) => {
+          try { const u = await googleLogin(res.credential); toast.success(`Welcome, ${u.name}!`); goNext(u, navigate) }
+          catch (err) { toast.error(errMsg(err, 'Google login failed. Try again.')) }
+        },
+      })
+      window.google.accounts.id.renderButton(ref.current, { theme: 'outline', size: 'large', width: 320, text: 'continue_with', shape: 'pill' })
+    }
+    if (window.google?.accounts?.id) render()
+    else {
+      const sc = document.createElement('script')
+      sc.src = 'https://accounts.google.com/gsi/client'; sc.async = true; sc.onload = render
+      document.head.appendChild(sc)
+    }
+  }, [])
+  if (!clientId) return null
+  return (
+    <div className="mt-5">
+      <div className="flex items-center gap-3 text-xs text-slate-400"><span className="h-px flex-1 bg-slate-200" />or<span className="h-px flex-1 bg-slate-200" /></div>
+      <div ref={ref} className="mt-4 flex justify-center" />
+    </div>
+  )
+}
+
 const goNext = (user, navigate) =>
   navigate(user?.room_id || user?.room?.id ? '/' : '/setup', { replace: true })
 
@@ -50,6 +84,7 @@ export function LoginPage() {
           <input type="password" required className="input" placeholder="••••••••" value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} /></div>
         <button disabled={busy} className="btn-primary w-full !py-3">{busy && <Loader2 size={17} className="animate-spin" />} Login</button>
       </form>
+      <GoogleButton />
     </Shell>
   )
 }
@@ -77,6 +112,7 @@ export function RegisterPage() {
         <div><label className="label">Password</label><input type="password" required minLength={6} className="input" placeholder="At least 6 characters" value={form.password} onChange={set('password')} /></div>
         <button disabled={busy} className="btn-green w-full !py-3">{busy && <Loader2 size={17} className="animate-spin" />} Create account</button>
       </form>
+      <GoogleButton />
     </Shell>
   )
 }

@@ -26,12 +26,13 @@ export function AuthProvider({ children }) {
   }
   const login = async (payload) => handleAuth((await api.post('/auth/login', payload)).data)
   const register = async (payload) => handleAuth((await api.post('/auth/register', payload)).data)
+  const googleLogin = async (credential) => handleAuth((await api.post('/auth/google', { credential })).data)
   const logout = () => { localStorage.removeItem(TOKEN_KEY); setUser(null) }
 
   const hasRoom = Boolean(user?.room_id || user?.room?.id)
   const isAdmin = user?.role === 'admin'
   return (
-    <AuthCtx.Provider value={{ user, setUser, loading, login, register, logout, refreshUser, hasRoom, isAdmin }}>
+    <AuthCtx.Provider value={{ user, setUser, loading, login, register, googleLogin, logout, refreshUser, hasRoom, isAdmin }}>
       {children}
     </AuthCtx.Provider>
   )
