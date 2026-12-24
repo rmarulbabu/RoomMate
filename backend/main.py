@@ -1320,19 +1320,21 @@ def _gemini(prompt: str) -> str:
     key = os.getenv("GEMINI_API_KEY", "")
     if not key:
         raise HTTPException(status_code=503, detail="AI not configured yet")
-    url = ("https://generativelanguage.googleapis.com/v1beta/models/"
-           "gemini-2.5-flash:generateContent?key=" + urllib.parse.quote(key))
     body = _json.dumps({"contents": [{"parts": [{"text": prompt}]}]}).encode()
-    req = urllib.request.Request(url, data=body,
-                                 headers={"Content-Type": "application/json"})
-    try:
-        with urllib.request.urlopen(req, timeout=30) as resp:
-            data = _json.loads(resp.read().decode())
-        return data["candidates"][0]["content"]["parts"][0]["text"].strip()
-    except HTTPException:
-        raise
-    except Exception:
-        raise HTTPException(status_code=502, detail="AI service busy. Try again.")
+    last_err = None
+    for model in ("gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash"):
+        url = ("https://generativelanguage.googleapis.com/v1beta/models/"
+               + model + ":generateContent")
+        req = urllib.request.Request(url, data=body, headers={
+            "Content-Type": "application/json", "x-goog-api-key": key})
+        try:
+            with urllib.request.urlopen(req, timeout=30) as resp:
+                data = _json.loads(resp.read().decode())
+            return data["candidates"][0]["content"]["parts"][0]["text"].strip()
+        except Exception as exc:
+            last_err = exc
+            continue
+    raise HTTPException(status_code=502, detail="AI service busy. Try again.")
 
 
 def _room_context(db, room_id):
