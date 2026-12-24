@@ -90,7 +90,7 @@ export default function SettingsPage() {
 
         <section className="card h-fit p-6">
           <h2 className="mb-1 font-bold text-navy-900">Notifications</h2>
-          <p className="text-sm text-slate-500">Innaiku expense add pannalana, night 9 PM ku phone la automatic reminder varum.</p>
+          <p className="text-sm text-slate-500">Innaiku expense add pannalana, 1 PM, 6 PM, 9 PM ku phone la automatic reminder varum.</p>
           <button onClick={async () => { try { await enablePush(); toast.success('Notifications on aayiduchu 🔔') } catch (e) { toast.error(e.message) } }} className="btn-primary mt-4 w-full">Enable Notifications</button>
         </section>
 
