@@ -1321,7 +1321,7 @@ def _gemini(prompt: str) -> str:
     if not key:
         raise HTTPException(status_code=503, detail="AI not configured yet")
     url = ("https://generativelanguage.googleapis.com/v1beta/models/"
-           "gemini-2.0-flash:generateContent?key=" + urllib.parse.quote(key))
+           "gemini-2.5-flash:generateContent?key=" + urllib.parse.quote(key))
     body = _json.dumps({"contents": [{"parts": [{"text": prompt}]}]}).encode()
     req = urllib.request.Request(url, data=body,
                                  headers={"Content-Type": "application/json"})
