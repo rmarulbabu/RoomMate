@@ -35,7 +35,9 @@ from models import (
     Expense,
     ExpenseCategory,
     MonthlyBudget,
+    AppSetting,
     Notification,
+    PushSubscription,
     Room,
     RoomMember,
     User,
@@ -160,6 +162,11 @@ class RegisterIn(BaseModel):
         if not v:
             raise ValueError("Name is required")
         return v
+
+
+class PushSubIn(BaseModel):
+    endpoint: str
+    keys: dict
 
 
 class AiChatIn(BaseModel):
@@ -1415,4 +1422,103 @@ def ai_parse_expense(payload: AiExpenseIn, user: User = Depends(get_current_user
                 "category": str(data.get("category", "Other"))}
     except Exception:
         raise HTTPException(status_code=422, detail="Could not understand. Try: Vegetables 150 rupees")
+
+# --------------------------------------------------------------------------
+# Web Push notifications (automatic daily expense reminder)
+# --------------------------------------------------------------------------
+def _vapid_keys(db):
+    import base64 as _b64
+    row = db.query(AppSetting).filter(AppSetting.key == "vapid").first()
+    if row:
+        pub, priv = row.value.split("|")
+        return pub, priv
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    key = ec.generate_private_key(ec.SECP256R1())
+    priv_b = key.private_numbers().private_value.to_bytes(32, "big")
+    pub_b = key.public_key().public_bytes(
+        serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint)
+    enc = lambda b: _b64.urlsafe_b64encode(b).rstrip(b"=").decode()
+    pub, priv = enc(pub_b), enc(priv_b)
+    db.add(AppSetting(key="vapid", value=f"{pub}|{priv}"))
+    db.commit()
+    return pub, priv
+
+
+@app.get("/api/push/public-key")
+def push_public_key(db: Session = Depends(get_db)):
+    pub, _ = _vapid_keys(db)
+    return {"public_key": pub}
+
+
+@app.post("/api/push/subscribe")
+def push_subscribe(payload: PushSubIn, user: User = Depends(get_current_user),
+                   db: Session = Depends(get_db)):
+    sub = db.query(PushSubscription).filter(
+        PushSubscription.endpoint == payload.endpoint).first()
+    if sub:
+        sub.user_id = user.id
+        sub.p256dh = payload.keys.get("p256dh", "")
+        sub.auth = payload.keys.get("auth", "")
+    else:
+        db.add(PushSubscription(user_id=user.id, endpoint=payload.endpoint,
+                                p256dh=payload.keys.get("p256dh", ""),
+                                auth=payload.keys.get("auth", "")))
+    db.commit()
+    return {"ok": True}
+
+
+def _send_push(db, user_ids, title, body):
+    from pywebpush import WebPushException, webpush
+    _, priv = _vapid_keys(db)
+    subs = (db.query(PushSubscription)
+            .filter(PushSubscription.user_id.in_(user_ids)).all()) if user_ids else []
+    sent = 0
+    for sub in subs:
+        try:
+            webpush(subscription_info={
+                        "endpoint": sub.endpoint,
+                        "keys": {"p256dh": sub.p256dh, "auth": sub.auth}},
+                    data=_json.dumps({"title": title, "body": body, "url": "/expenses"}),
+                    vapid_private_key=priv,
+                    vapid_claims={"sub": "mailto:rmarulbabu@gmail.com"})
+            sent += 1
+        except WebPushException as exc:
+            if exc.response is not None and exc.response.status_code in (404, 410):
+                db.delete(sub)
+        except Exception:
+            pass
+    db.commit()
+    return sent
+
+
+@app.post("/api/push/daily-check")
+def push_daily_check(db: Session = Depends(get_db)):
+    """Called by a daily scheduler: if a room added no expense today,
+    push a reminder to all its members (once per day per room)."""
+    today = date.today()
+    sent_total, rooms_notified = 0, 0
+    for room in db.query(Room).all():
+        has_expense = (db.query(Expense)
+                       .filter(Expense.room_id == room.id, Expense.date == today)
+                       .first())
+        if has_expense:
+            continue
+        dedupe = f"push-reminder-{room.id}-{today.isoformat()}"
+        if db.query(Notification).filter(Notification.dedupe_key == dedupe).first():
+            continue
+        members = active_members(db, room.id)
+        if not members:
+            continue
+        db.add(Notification(room_id=room.id, type="expense_reminder",
+                            title="Innaiku expense add pannala!",
+                            message="Today expense add pannala. RoomMate la add pannunga.",
+                            dedupe_key=dedupe))
+        db.commit()
+        sent_total += _send_push(
+            db, [m.user_id for m in members],
+            "RoomMate — Innaiku expense add pannala! 🧾",
+            "Today oda food expense innum add pannala. Tap panni add pannunga.")
+        rooms_notified += 1
+    return {"rooms_notified": rooms_notified, "push_sent": sent_total}
 

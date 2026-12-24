@@ -161,3 +161,21 @@ class Notification(Base, TimestampMixin):
     # Prevents duplicate generated notifications (e.g. contribution-due
     # for the same member+month, low-balance for the same day).
     dedupe_key = Column(String(160), unique=True, index=True, nullable=True)
+
+
+class PushSubscription(Base, TimestampMixin):
+    __tablename__ = "push_subscriptions"
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id"), index=True, nullable=False)
+    endpoint = Column(String(500), unique=True, index=True, nullable=False)
+    p256dh = Column(String(255), nullable=False)
+    auth = Column(String(255), nullable=False)
+
+
+class AppSetting(Base, TimestampMixin):
+    __tablename__ = "app_settings"
+
+    id = Column(Integer, primary_key=True, index=True)
+    key = Column(String(100), unique=True, index=True, nullable=False)
+    value = Column(Text, nullable=False)

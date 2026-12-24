@@ -4,6 +4,7 @@ import { Copy, Loader2, LogOut, Save } from 'lucide-react'
 import api from '../api/client'
 import { Avatar, ErrorState, PageHeader, Spinner } from '../components/ui'
 import { useAuth } from '../context/AuthContext'
+import { enablePush } from '../utils/push'
 import { useToast } from '../context/ToastContext'
 import { errMsg, inr } from '../utils/format'
 
@@ -85,6 +86,12 @@ export default function SettingsPage() {
             <div className="flex justify-between"><dt className="text-slate-500">Members</dt><dd className="font-semibold text-navy-900">{room?.members?.length ?? '—'}</dd></div>
           </dl>
           <button onClick={() => { logout(); navigate('/login') }} className="btn-danger mt-7 w-full"><LogOut size={16} /> Logout</button>
+        </section>
+
+        <section className="card h-fit p-6">
+          <h2 className="mb-1 font-bold text-navy-900">Notifications</h2>
+          <p className="text-sm text-slate-500">Innaiku expense add pannalana, night 9 PM ku phone la automatic reminder varum.</p>
+          <button onClick={async () => { try { await enablePush(); toast.success('Notifications on aayiduchu 🔔') } catch (e) { toast.error(e.message) } }} className="btn-primary mt-4 w-full">Enable Notifications</button>
         </section>
 
         <section className="card h-fit p-6">
