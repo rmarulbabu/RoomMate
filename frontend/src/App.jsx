@@ -17,6 +17,24 @@ const FullSpinner = () => (
   <div className="flex min-h-screen items-center justify-center bg-slate-50"><Spinner label="Loading RoomMate…" /></div>
 )
 
+
+function PrivacyPage() {
+  return (
+    <div className="mx-auto max-w-2xl px-5 py-12 text-slate-700">
+      <div className="flex items-center gap-3">
+        <img src="/logo.png" alt="RoomMate" className="h-12 w-12 rounded-2xl" />
+        <div><h1 className="text-2xl font-extrabold text-navy-900">RoomMate</h1>
+        <p className="text-sm text-slate-500">Smart Food &amp; Expense Tracker</p></div>
+      </div>
+      <h2 className="mt-8 text-lg font-bold text-navy-900">Privacy Policy</h2>
+      <p className="mt-3 text-sm leading-6">RoomMate helps roommates track shared food funds, contributions and daily expenses. We collect only the information needed to run your room: your name, email address, and the contributions, expenses and schedules you add. If you sign in with Google, we receive your name and email address from Google to create your account.</p>
+      <p className="mt-3 text-sm leading-6">Your data is visible only to members of your room. We do not sell your data or use it for advertising. You can request deletion of your account and data by contacting the developer.</p>
+      <p className="mt-3 text-sm leading-6">Developer: R. Arulbabu · rmarulbabu@gmail.com</p>
+      <p className="mt-6 text-sm"><a href="/login" className="font-semibold text-brand-700 hover:underline">Open RoomMate</a></p>
+    </div>
+  )
+}
+
 function Protected({ children, requireRoom = true }) {
   const { user, loading, hasRoom } = useAuth()
   if (loading) return <FullSpinner />
@@ -62,6 +80,7 @@ export default function App() {
     <>
     <Splash />
     <Routes>
+      <Route path="/privacy" element={<PrivacyPage />} />
       <Route path="/login" element={<PublicOnly><LoginPage /></PublicOnly>} />
       <Route path="/register" element={<PublicOnly><RegisterPage /></PublicOnly>} />
       <Route path="/setup" element={<Protected requireRoom={false}><SetupPage /></Protected>} />
