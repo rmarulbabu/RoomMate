@@ -12,6 +12,7 @@ import ExpensesPage from './pages/ExpensesPage'
 import CookingPage from './pages/CookingPage'
 import ReportsPage from './pages/ReportsPage'
 import SettingsPage from './pages/SettingsPage'
+import AiPage from './pages/AiPage'
 
 const FullSpinner = () => (
   <div className="flex min-h-screen items-center justify-center bg-slate-50"><Spinner label="Loading RoomMate…" /></div>
@@ -90,6 +91,7 @@ export default function App() {
         <Route path="contributions" element={<ContributionsPage />} />
         <Route path="expenses" element={<ExpensesPage />} />
         <Route path="cooking" element={<CookingPage />} />
+        <Route path="ai" element={<AiPage />} />
         <Route path="reports" element={<ReportsPage />} />
         <Route path="settings" element={<SettingsPage />} />
       </Route>

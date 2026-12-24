@@ -162,6 +162,14 @@ class RegisterIn(BaseModel):
         return v
 
 
+class AiChatIn(BaseModel):
+    message: str
+
+
+class AiExpenseIn(BaseModel):
+    text: str
+
+
 class GoogleIn(BaseModel):
     credential: str
 
@@ -1304,3 +1312,83 @@ async def validation_handler(request: Request, exc: RequestValidationError):
         field = ".".join(str(p) for p in err.get("loc", []) if p != "body")
         messages.append(f"{field}: {err.get('msg')}" if field else err.get("msg", "Invalid input"))
     return JSONResponse(status_code=422, content={"detail": "; ".join(messages)})
+
+# --------------------------------------------------------------------------
+# AI assistant (Gemini) + voice expense parsing
+# --------------------------------------------------------------------------
+def _gemini(prompt: str) -> str:
+    key = os.getenv("GEMINI_API_KEY", "")
+    if not key:
+        raise HTTPException(status_code=503, detail="AI not configured yet")
+    url = ("https://generativelanguage.googleapis.com/v1beta/models/"
+           "gemini-2.0-flash:generateContent?key=" + urllib.parse.quote(key))
+    body = _json.dumps({"contents": [{"parts": [{"text": prompt}]}]}).encode()
+    req = urllib.request.Request(url, data=body,
+                                 headers={"Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            data = _json.loads(resp.read().decode())
+        return data["candidates"][0]["content"]["parts"][0]["text"].strip()
+    except HTTPException:
+        raise
+    except Exception:
+        raise HTTPException(status_code=502, detail="AI service busy. Try again.")
+
+
+def _room_context(db, room_id):
+    today = date.today()
+    start = date(today.year, today.month, 1)
+    nxt = date(today.year + (today.month == 12), today.month % 12 + 1, 1)
+    members = active_members(db, room_id)
+    collected = _sum(db, Contribution, room_id, start, nxt)
+    expenses = _sum(db, Expense, room_id, start, nxt)
+    recent = (db.query(Expense).filter(Expense.room_id == room_id)
+              .order_by(Expense.date.desc(), Expense.id.desc()).limit(40).all())
+    contribs = (db.query(Contribution).filter(Contribution.room_id == room_id,
+                Contribution.date >= start, Contribution.date < nxt).all())
+    names = {m.user_id: m.user.name for m in members}
+    lines = [f"Room members: {', '.join(names.values())}",
+             f"This month ({start:%B %Y}): collected Rs{collected:,.0f}, "
+             f"spent Rs{expenses:,.0f}, balance Rs{collected-expenses:,.0f}"]
+    lines.append("Contributions this month: " + (
+        ", ".join(f"{names.get(c.member_user_id,'?')} Rs{c.amount:,.0f}" for c in contribs) or "none"))
+    lines.append("Recent expenses: " + (
+        "; ".join(f"{e.date} {e.title} Rs{e.amount:,.0f} ({e.category}) by {names.get(e.purchased_by,'?')}"
+                  for e in recent) or "none"))
+    return "\n".join(lines)
+
+
+@app.post("/api/ai/chat")
+def ai_chat(payload: AiChatIn, user: User = Depends(get_current_user),
+            db: Session = Depends(get_db)):
+    membership = require_room(db, user)
+    context = _room_context(db, membership.room_id)
+    prompt = (
+        "You are RoomMate AI, a friendly assistant for college roommates sharing "
+        "a food fund in India. Answer using ONLY the room data below. Reply in "
+        "the same language style as the user (Thanglish if they use Thanglish, "
+        "Tamil if Tamil, English if English). Keep it short and clear, use Rs "
+        "amounts. If data is missing, say so honestly.\n\n"
+        f"ROOM DATA:\n{context}\n\nUSER ({user.name}): {payload.message}")
+    return {"reply": _gemini(prompt)}
+
+
+@app.post("/api/ai/parse-expense")
+def ai_parse_expense(payload: AiExpenseIn, user: User = Depends(get_current_user),
+                     db: Session = Depends(get_db)):
+    require_room(db, user)
+    cats = "Vegetables, Rice, Groceries, Chicken / Meat, Milk, Eggs, Cooking Oil, Gas Cylinder, Snacks, Other"
+    prompt = (
+        "Extract an expense from this spoken text (may be Tamil/Thanglish/English). "
+        "Reply ONLY with JSON like {\"title\": \"Vegetables\", \"amount\": 150, "
+        "\"category\": \"Vegetables\"} where category is one of: " + cats +
+        ". Text: " + payload.text)
+    raw = _gemini(prompt)
+    try:
+        start_i, end_i = raw.index("{"), raw.rindex("}") + 1
+        data = _json.loads(raw[start_i:end_i])
+        return {"title": str(data["title"])[:100], "amount": float(data["amount"]),
+                "category": str(data.get("category", "Other"))}
+    except Exception:
+        raise HTTPException(status_code=422, detail="Could not understand. Try: Vegetables 150 rupees")
+

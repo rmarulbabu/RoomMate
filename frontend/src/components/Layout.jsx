@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
 import {
-  LayoutDashboard, Users, Wallet, Receipt, ChefHat, BarChart3, Settings,
+  LayoutDashboard, Users, Wallet, Receipt, ChefHat, BarChart3, Bot, Settings,
   Bell, Menu, X, LogOut, ChevronsLeft, ChevronsRight, Home, CheckCheck,
 } from 'lucide-react'
 import api from '../api/client'
@@ -16,6 +16,7 @@ const NAV = [
   { to: '/contributions', label: 'Contributions', icon: Wallet },
   { to: '/expenses', label: 'Expenses', icon: Receipt },
   { to: '/cooking', label: 'Cooking', icon: ChefHat },
+  { to: '/ai', label: 'AI Assistant', icon: Bot },
   { to: '/reports', label: 'Reports', icon: BarChart3 },
   { to: '/settings', label: 'Settings', icon: Settings },
 ]
