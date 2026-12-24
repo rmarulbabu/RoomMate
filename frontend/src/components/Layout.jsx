@@ -99,7 +99,7 @@ export default function Layout() {
   const sidebar = (mobile = false) => (
     <div className="flex h-full flex-col">
       <div className="flex items-center gap-3 px-5 py-5">
-        <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-brand-600 text-white"><Home size={20} /></span>
+        <img src="/logo.png" alt="RoomMate logo" className="h-10 w-10 shrink-0 rounded-xl" />
         {(!collapsed || mobile) && (
           <div className="min-w-0">
             <p className="truncate text-base font-extrabold tracking-tight text-white">RoomMate</p>

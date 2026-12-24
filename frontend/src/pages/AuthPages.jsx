@@ -10,7 +10,7 @@ function Shell({ title, subtitle, children, footer }) {
     <div className="flex min-h-screen items-center justify-center bg-gradient-to-br from-navy-50 via-white to-brand-50 px-4 py-10">
       <div className="w-full max-w-md">
         <div className="mb-6 flex items-center justify-center gap-3">
-          <span className="flex h-11 w-11 items-center justify-center rounded-2xl bg-navy-800 text-white"><Home size={22} /></span>
+          <img src="/logo.png" alt="RoomMate logo" className="h-14 w-14 rounded-2xl shadow-md" />
           <div>
             <p className="text-xl font-extrabold tracking-tight text-navy-900">RoomMate</p>
             <p className="text-xs text-slate-500">Smart Food &amp; Expense Tracker</p>
