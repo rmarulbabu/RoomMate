@@ -1497,7 +1497,8 @@ def push_daily_check(db: Session = Depends(get_db)):
     """Called by a daily scheduler: if a room added no expense today,
     push a reminder to all its members (once per day per room)."""
     from datetime import timezone as _tz
-    today = datetime.now(_tz(timedelta(hours=5, minutes=30))).date()  # IST
+    now_ist = datetime.now(_tz(timedelta(hours=5, minutes=30)))
+    today = now_ist.date()  # IST
     sent_total, rooms_notified = 0, 0
     for room in db.query(Room).all():
         has_expense = (db.query(Expense)
@@ -1505,7 +1506,7 @@ def push_daily_check(db: Session = Depends(get_db)):
                        .first())
         if has_expense:
             continue
-        dedupe = f"push-reminder-{room.id}-{today.isoformat()}"
+        dedupe = f"push-reminder-{room.id}-{today.isoformat()}-{now_ist.hour}"  # once per time slot
         if db.query(Notification).filter(Notification.dedupe_key == dedupe).first():
             continue
         members = active_members(db, room.id)
