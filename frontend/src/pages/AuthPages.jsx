@@ -7,8 +7,8 @@ import { errMsg } from '../utils/format'
 
 function Shell({ title, subtitle, children, footer }) {
   return (
-    <div className="flex min-h-screen items-center justify-center bg-gradient-to-br from-navy-50 via-white to-brand-50 px-4 py-10">
-      <div className="w-full max-w-md">
+    <div className="flex min-h-screen flex-col items-center bg-gradient-to-br from-navy-50 via-white to-brand-50 px-4 pb-6 pt-10">
+      <div className="flex w-full max-w-md flex-1 flex-col justify-center">
         <div className="mb-6 flex items-center justify-center gap-3">
           <img src="/logo.png" alt="RoomMate logo" className="h-14 w-14 rounded-2xl shadow-md" />
           <div>
@@ -22,7 +22,14 @@ function Shell({ title, subtitle, children, footer }) {
           {children}
         </div>
         <p className="mt-5 text-center text-sm text-slate-500">{footer}</p>
-        <p className="mt-6 text-center text-xs text-slate-400">Developed by <span className="font-semibold text-slate-600">R. Arulbabu</span> · <a href="https://github.com/rmarulbabu" target="_blank" rel="noreferrer" className="hover:underline">GitHub</a> · <a href="https://linkedin.com/in/rmarulbabu" target="_blank" rel="noreferrer" className="hover:underline">LinkedIn</a></p>
+      </div>
+      <div className="mt-8 flex items-center gap-2 rounded-full bg-black px-5 py-2.5 text-xs text-slate-300 shadow-lg shadow-black/20 ring-1 ring-amber-400/40">
+        <span className="text-amber-400">✦</span>
+        <span>Crafted by <span className="font-bold text-amber-400">R. Arulbabu</span></span>
+        <span className="text-slate-600">|</span>
+        <a href="https://github.com/rmarulbabu" target="_blank" rel="noreferrer" className="font-medium text-white hover:text-amber-300">GitHub</a>
+        <span className="text-slate-600">·</span>
+        <a href="https://linkedin.com/in/rmarulbabu" target="_blank" rel="noreferrer" className="font-medium text-white hover:text-amber-300">LinkedIn</a>
       </div>
     </div>
   )
