@@ -44,14 +44,14 @@ export default function DashboardPage() {
               sub={`${data.members_count ?? 0} member${data.members_count === 1 ? '' : 's'} contributing`} />
             <StatCard icon={Wallet} label="Collected" value={inr(data.total_collected)} tone="green"
               sub={Number(data.monthly_budget) > 0 ? `${Math.min(100, Math.round((Number(data.total_collected) / Number(data.monthly_budget)) * 100))}% of budget collected` : 'Contributions received'} />
-            <StatCard icon={Receipt} label="Spent this month" value={inr(data.month_expenses ?? data.total_expenses)} tone="red"
-              sub={`Today: ${inr(data.today_expenses)}`} />
+            <StatCard icon={Receipt} label="Room fund spent" value={inr(data.room_fund_expenses ?? data.month_expenses)} tone="red"
+              sub={`Today: ${inr(data.today_room_fund_expenses ?? data.today_expenses)} · Personal (not from fund): ${inr(data.personal_expenses)}`} />
             <StatCard icon={Scale} label="Remaining balance" value={inr(balance)} tone={balance < 0 ? 'red' : 'green'}
               valueClass={balance < 0 ? '!text-red-600' : '!text-brand-700'}
-              sub={balance < 0 ? 'Over budget — collect pending contributions' : 'Available to spend'} />
+              sub={balance < 0 ? 'Over budget — collect pending contributions' : 'Collected − room fund spent'} />
             <StatCard icon={Clock} label="Pending contributions" value={inr(pending)} tone={pending > 0 ? 'orange' : 'green'}
               valueClass={pending > 0 ? '!text-orange-600' : ''} sub={pending > 0 ? 'Yet to be collected this month' : 'Everyone has paid 🎉'} />
-            <StatCard icon={CalendarDays} label="Today's expenses" value={inr(data.today_expenses)} tone="orange" sub="Spent so far today" />
+            <StatCard icon={CalendarDays} label="Today's expenses" value={inr(data.today_room_fund_expenses ?? data.today_expenses)} tone="orange" sub={`Room fund · Personal today: ${inr(data.today_personal_expenses)}`} />
             <StatCard icon={Users} label="Members" value={data.members_count ?? 0} tone="navy" sub="Active in this room" />
             <StatCard icon={ArrowRightLeft} label="Carry-forward" value={inr(carry)} tone={carry < 0 ? 'red' : 'slate'}
               sub={prev ? `From ${monthLabel(prev.month)}` : 'From previous month'} />

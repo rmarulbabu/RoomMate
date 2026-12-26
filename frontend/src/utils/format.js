@@ -2,8 +2,12 @@ export const inr = (v) =>
   new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 2 }).format(Number(v) || 0)
 
 export const todayISO = () => {
-  const d = new Date()
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+  // Asia/Kolkata calendar date regardless of device timezone.
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Kolkata', year: 'numeric', month: '2-digit', day: '2-digit',
+  }).formatToParts(new Date())
+  const get = (t) => parts.find((x) => x.type === t)?.value
+  return `${get('year')}-${get('month')}-${get('day')}`
 }
 export const currentMonth = () => todayISO().slice(0, 7)
 export function shiftMonth(month, delta) {

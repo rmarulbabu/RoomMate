@@ -15,12 +15,14 @@ A full-stack web app for college students who share a rented room and cook their
 ## Features
 
 - **Auth & rooms** — register/login (JWT), create a room (creator = admin, gets invite code), join by invite code. Users only ever see their own room's data.
-- **Dashboard** — members, monthly budget, collected, spent, remaining balance, pending contributions, today's & this month's expenses, carry-forward from previous months, per-member payment status (Paid / Partially Paid / Pending). Month selector.
+- **Dashboard** — members, monthly budget, collected, spent, remaining balance, pending contributions, today's & this month's expenses, carry-forward from previous months, per-member payment status (Paid / Partially Paid / Pending / Exempt). Month selector.
 - **Members** — payment status & totals; admin adds members by email, removes (history preserved), sets per-member contribution, edits room settings.
 - **Contributions** — amount, date, method (Cash / UPI / Bank Transfer), reference, notes; month filter, edit/delete with authorization.
 - **Expenses** — title, amount ₹, category (Vegetables, Rice, Groceries, Chicken / Meat, Milk, Eggs, Cooking Oil, Gas Cylinder, Snacks, Other), date, purchased-by, payment source, description, optional bill image URL; search + category/member filters; daily/weekly/monthly totals.
-- **Monthly ledger** — Budget = Σ expected contributions; Collected = Σ confirmed contributions; Balance = Collected − Expenses; Pending = Budget − Collected. Previous months' remaining balance is shown as carry-forward, never mixed into collected.
-- **Reports** — daily spending, category-wise, member-wise contributions, budget vs spending, previous-month comparison (Recharts); CSV export; print/PDF report.
+- **Monthly ledger** — Budget = Σ expected contributions (frozen per-month member snapshots; history never rewrites); Collected = Σ confirmed contributions; **Room Balance = Collected − Room Fund expenses only** (Personal expenses are tracked separately and never reduce the shared balance); Pending = Σ per-member shortfall. Previous months' remaining balance is shown as carry-forward, never mixed into collected. Money math uses Python `Decimal` (2dp). Dates use Asia/Kolkata.
+- **Reports** — daily spending, category-wise, member-wise contributions, budget vs spending (room fund vs personal), previous-month comparison, member-wise summary table, shared-fund transaction history with running balance (Recharts); CSV export; print/PDF report.
+- **Shopping list** — grocery items with quantity + estimated price, pending/bought status, estimated pending total.
+- **AI + voice** — AI assistant answers from room data (room fund vs personal aware); voice expense shows an editable preview and saves only after user confirmation.
 - **Cooking schedule** — weekly Mon–Sun × breakfast/lunch/dinner rotation, today's cook highlighted.
 - **Notifications** — contribution/expense added, low-balance warning, monthly contribution due; mark read.
 
@@ -32,7 +34,7 @@ roommate/
   backend/    FastAPI app (main.py, models.py, database.py, seed.py, schema.sql)
 ```
 
-Database tables: `users`, `rooms`, `room_members`, `monthly_budgets`, `contributions`, `expense_categories`, `expenses`, `cooking_schedules`, `notifications` — primary/foreign keys, unique constraints, indexes, timestamps.
+Database tables: `users`, `rooms`, `room_members`, `monthly_budgets`, `monthly_member_snapshots`, `contributions`, `expense_categories`, `expenses`, `cooking_schedules`, `notifications`, `notification_reads`, `shopping_items`, `push_subscriptions`, `app_settings` — primary/foreign keys, unique constraints, indexes, timestamps.
 
 ## Run locally
 
@@ -75,6 +77,13 @@ Demo month: budget ₹8,000 · collected ₹6,000 · spent ₹3,500 · balance �
 Backend (`backend/.env`): `DATABASE_URL` (optional, SQLite default), `JWT_SECRET` (required in production), `CORS_ORIGINS` (comma-separated frontend origins), `ENVIRONMENT=production` in prod, `PORT` (host-provided).
 
 Frontend (`frontend/.env`): `VITE_API_URL` (e.g. `https://roommate-api.onrender.com/api`).
+
+## Tests
+
+```bash
+cd backend && pip install -r requirements.txt pytest httpx
+python -m pytest tests/ -q   # financial rules + API permissions, temp SQLite
+```
 
 ## Deployment
 

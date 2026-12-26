@@ -96,6 +96,8 @@ export function StatusBadge({ status }) {
     pending: 'bg-orange-50 text-orange-700 ring-orange-600/20',
     overdue: 'bg-red-50 text-red-700 ring-red-600/20',
     unpaid: 'bg-red-50 text-red-700 ring-red-600/20',
+    exempt: 'bg-slate-100 text-slate-600 ring-slate-500/20',
+    'partially paid': 'bg-orange-50 text-orange-700 ring-orange-600/20',
   }
   return <span className={`inline-flex items-center rounded-full px-2.5 py-1 text-xs font-semibold capitalize ring-1 ring-inset ${map[s] || 'bg-slate-100 text-slate-600 ring-slate-500/20'}`}>{status || '—'}</span>
 }

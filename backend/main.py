@@ -15,6 +15,9 @@ import json as _json
 import re
 import secrets
 import string
+import time
+from collections import defaultdict, deque
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from datetime import date, datetime, timedelta, timezone
 from typing import List, Optional
 
@@ -35,6 +38,9 @@ from models import (
     Expense,
     ExpenseCategory,
     MonthlyBudget,
+    MonthlyMemberSnapshot,
+    NotificationRead,
+    ShoppingItem,
     AppSetting,
     Notification,
     PushSubscription,
@@ -71,6 +77,16 @@ CORS_ORIGINS = [
 ]
 
 PAYMENT_METHODS = ("Cash", "UPI", "Bank Transfer")
+PAYMENT_SOURCES = ("Room Fund", "Personal")
+IST = timezone(timedelta(hours=5, minutes=30))
+
+
+def now_ist() -> datetime:
+    return datetime.now(IST)
+
+
+def today_ist() -> date:
+    return now_ist().date()
 MEALS = ("breakfast", "lunch", "dinner")
 LOW_BALANCE_THRESHOLD = 1000
 
@@ -135,6 +151,23 @@ def get_current_user(request: Request, db: Session = Depends(get_db)) -> User:
     return user
 
 
+# Simple in-memory rate limiting (per process; enough for a single
+# Render instance). Keyed by (bucket, client IP).
+_RATE_BUCKETS = defaultdict(deque)
+
+
+def rate_limit(request: Request, bucket: str, limit: int, window_secs: int = 300):
+    ip = request.client.host if request.client else "unknown"
+    now = time.monotonic()
+    q = _RATE_BUCKETS[(bucket, ip)]
+    while q and q[0] <= now - window_secs:
+        q.popleft()
+    if len(q) >= limit:
+        raise HTTPException(status_code=429,
+                            detail="Too many attempts. Wait a few minutes and try again.")
+    q.append(now)
+
+
 # --------------------------------------------------------------------------
 # Request schemas
 # --------------------------------------------------------------------------
@@ -144,7 +177,7 @@ _EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 class RegisterIn(BaseModel):
     name: str = Field(min_length=1, max_length=100)
     email: str
-    password: str = Field(min_length=6, max_length=128)
+    password: str = Field(min_length=8, max_length=72)
     phone: Optional[str] = Field(default=None, max_length=20)
 
     @field_validator("email")
@@ -153,6 +186,15 @@ class RegisterIn(BaseModel):
         v = v.strip().lower()
         if not _EMAIL_RE.match(v):
             raise ValueError("Invalid email address")
+        return v
+
+    @field_validator("password")
+    @classmethod
+    def _password(cls, v: str) -> str:
+        if len(v.encode("utf-8")) > 72:  # bcrypt limit
+            raise ValueError("Password is too long")
+        if not any(c.isalpha() for c in v) or not any(c.isdigit() for c in v):
+            raise ValueError("Password must contain letters and numbers")
         return v
 
     @field_validator("name")
@@ -165,20 +207,35 @@ class RegisterIn(BaseModel):
 
 
 class PushSubIn(BaseModel):
-    endpoint: str
+    endpoint: str = Field(min_length=10, max_length=500)
     keys: dict
+
+    @field_validator("endpoint")
+    @classmethod
+    def _endpoint(cls, v: str) -> str:
+        if not v.startswith("https://"):
+            raise ValueError("endpoint must be an https URL")
+        return v
+
+    @field_validator("keys")
+    @classmethod
+    def _keys(cls, v: dict) -> dict:
+        for k in ("p256dh", "auth"):
+            if not isinstance(v.get(k), str) or not (10 <= len(v[k]) <= 255):
+                raise ValueError(f"keys.{k} is invalid")
+        return v
 
 
 class AiChatIn(BaseModel):
-    message: str
+    message: str = Field(min_length=1, max_length=1000)
 
 
 class AiExpenseIn(BaseModel):
-    text: str
+    text: str = Field(min_length=1, max_length=500)
 
 
 class GoogleIn(BaseModel):
-    credential: str
+    credential: str = Field(min_length=10, max_length=4096)
 
 
 class LoginIn(BaseModel):
@@ -193,7 +250,7 @@ class LoginIn(BaseModel):
 
 class RoomCreateIn(BaseModel):
     name: str = Field(min_length=1, max_length=120)
-    default_contribution: float = Field(default=0, ge=0)
+    default_contribution: float = Field(default=0, ge=0, le=1000000)
 
 
 class RoomJoinIn(BaseModel):
@@ -202,7 +259,7 @@ class RoomJoinIn(BaseModel):
 
 class RoomPatchIn(BaseModel):
     name: Optional[str] = Field(default=None, min_length=1, max_length=120)
-    default_contribution: Optional[float] = Field(default=None, ge=0)
+    default_contribution: Optional[float] = Field(default=None, ge=0, le=1000000)
 
 
 class AddMemberIn(BaseModel):
@@ -216,16 +273,16 @@ class AddMemberIn(BaseModel):
 
 class MemberPatchIn(BaseModel):
     # Explicit null resets the override back to the room default.
-    monthly_contribution: Optional[float] = Field(default=None, ge=0)
+    monthly_contribution: Optional[float] = Field(default=None, ge=0, le=1000000)
 
 
 class ContributionIn(BaseModel):
     member_user_id: Optional[int] = None
-    amount: float = Field(gt=0)
+    amount: float = Field(gt=0, le=1000000)
     date: date
     method: str = "Cash"
     reference: Optional[str] = Field(default=None, max_length=120)
-    notes: Optional[str] = None
+    notes: Optional[str] = Field(default=None, max_length=1000)
 
     @field_validator("method")
     @classmethod
@@ -237,11 +294,11 @@ class ContributionIn(BaseModel):
 
 class ContributionPatchIn(BaseModel):
     member_user_id: Optional[int] = None
-    amount: Optional[float] = Field(default=None, gt=0)
+    amount: Optional[float] = Field(default=None, gt=0, le=1000000)
     date: Optional[date] = None
     method: Optional[str] = None
     reference: Optional[str] = Field(default=None, max_length=120)
-    notes: Optional[str] = None
+    notes: Optional[str] = Field(default=None, max_length=1000)
 
     @field_validator("method")
     @classmethod
@@ -253,24 +310,63 @@ class ContributionPatchIn(BaseModel):
 
 class ExpenseIn(BaseModel):
     title: str = Field(min_length=1, max_length=200)
-    amount: float = Field(gt=0)
+    amount: float = Field(gt=0, le=1000000)
     category: str = Field(min_length=1, max_length=80)
     date: date
     purchased_by: Optional[int] = None
     payment_source: Optional[str] = Field(default="Room Fund", max_length=60)
-    description: Optional[str] = None
+    description: Optional[str] = Field(default=None, max_length=1000)
     bill_image_url: Optional[str] = Field(default=None, max_length=500)
+
+    @field_validator("payment_source")
+    @classmethod
+    def _source(cls, v):
+        return _validate_payment_source(v) or "Room Fund"
 
 
 class ExpensePatchIn(BaseModel):
     title: Optional[str] = Field(default=None, min_length=1, max_length=200)
-    amount: Optional[float] = Field(default=None, gt=0)
+    amount: Optional[float] = Field(default=None, gt=0, le=1000000)
     category: Optional[str] = Field(default=None, min_length=1, max_length=80)
     date: Optional[date] = None
     purchased_by: Optional[int] = None
     payment_source: Optional[str] = Field(default=None, max_length=60)
-    description: Optional[str] = None
+    description: Optional[str] = Field(default=None, max_length=1000)
     bill_image_url: Optional[str] = Field(default=None, max_length=500)
+
+    @field_validator("payment_source")
+    @classmethod
+    def _source(cls, v):
+        return _validate_payment_source(v)
+
+
+def _validate_payment_source(v):
+    if v is None:
+        return v
+    canon = {s.lower(): s for s in PAYMENT_SOURCES}.get(str(v).strip().lower())
+    if not canon:
+        raise ValueError("payment_source must be 'Room Fund' or 'Personal'")
+    return canon
+
+
+class ShoppingItemIn(BaseModel):
+    item: str = Field(min_length=1, max_length=200)
+    quantity: Optional[str] = Field(default=None, max_length=60)
+    estimated_price: Optional[float] = Field(default=None, ge=0, le=1000000)
+
+
+class ShoppingItemPatchIn(BaseModel):
+    item: Optional[str] = Field(default=None, min_length=1, max_length=200)
+    quantity: Optional[str] = Field(default=None, max_length=60)
+    estimated_price: Optional[float] = Field(default=None, ge=0, le=1000000)
+    status: Optional[str] = None
+
+    @field_validator("status")
+    @classmethod
+    def _status(cls, v):
+        if v is not None and v not in ("pending", "bought"):
+            raise ValueError("status must be 'pending' or 'bought'")
+        return v
 
 
 class CookingIn(BaseModel):
@@ -290,8 +386,17 @@ class CookingIn(BaseModel):
 # --------------------------------------------------------------------------
 # Helpers
 # --------------------------------------------------------------------------
+def dec(value) -> Decimal:
+    """Exact Decimal for money math (never binary float)."""
+    try:
+        return Decimal(str(value if value is not None else 0))
+    except (InvalidOperation, ValueError):
+        return Decimal("0")
+
+
 def money(value) -> float:
-    return round(float(value or 0), 2)
+    """JSON-safe number, rounded half-up to 2dp via Decimal."""
+    return float(dec(value).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
 
 
 def active_membership(db: Session, user_id: int) -> Optional[RoomMember]:
@@ -365,7 +470,7 @@ def member_dict(m: RoomMember) -> dict:
 def parse_month(month: Optional[str]):
     """Return (label, start_date, next_month_start, prev_label, prev_start)."""
     if not month:
-        today = date.today()
+        today = today_ist()
         month = f"{today.year:04d}-{today.month:02d}"
     match = re.fullmatch(r"(\d{4})-(\d{2})", month.strip())
     if not match:
@@ -380,13 +485,33 @@ def parse_month(month: Optional[str]):
 
 
 def _sum(db: Session, model, room_id: int, start: Optional[date] = None,
-         end: Optional[date] = None) -> float:
+         end: Optional[date] = None) -> Decimal:
     q = db.query(func.coalesce(func.sum(model.amount), 0)).filter(model.room_id == room_id)
     if start is not None:
         q = q.filter(model.date >= start)
     if end is not None:
         q = q.filter(model.date < end)
-    return money(q.scalar())
+    return dec(q.scalar())
+
+
+def _expense_sum(db: Session, room_id: int, start: Optional[date] = None,
+                 end: Optional[date] = None, source: str = "Room Fund") -> Decimal:
+    """Expense total for one payment source.
+
+    Personal expenses never touch the shared room balance. Legacy rows
+    with NULL/unknown source count as Room Fund (the old default).
+    """
+    q = db.query(func.coalesce(func.sum(Expense.amount), 0)).filter(
+        Expense.room_id == room_id)
+    if source == "Personal":
+        q = q.filter(func.lower(func.coalesce(Expense.payment_source, "")) == "personal")
+    else:
+        q = q.filter(func.lower(func.coalesce(Expense.payment_source, "room fund")) != "personal")
+    if start is not None:
+        q = q.filter(Expense.date >= start)
+    if end is not None:
+        q = q.filter(Expense.date < end)
+    return dec(q.scalar())
 
 
 def notify(db: Session, room_id: int, user_id: Optional[int], type_: str,
@@ -407,14 +532,14 @@ def generate_contribution_due(db: Session, membership: RoomMember) -> None:
     One per unpaid active member per month (dedupe_key), addressed to
     that member only.
     """
-    today = date.today()
+    today = today_ist()
     label, start, nxt, _, _ = parse_month(f"{today.year:04d}-{today.month:02d}")
     changed = False
     for m in active_members(db, membership.room_id):
         expected = m.effective_contribution
         if expected <= 0:
             continue
-        paid = money(
+        paid = dec(
             db.query(func.coalesce(func.sum(Contribution.amount), 0))
             .filter(
                 Contribution.room_id == membership.room_id,
@@ -441,17 +566,95 @@ def generate_contribution_due(db: Session, membership: RoomMember) -> None:
         db.commit()
 
 
-def upsert_budget(db: Session, room_id: int, month_label: str, expected: float) -> None:
-    row = (
-        db.query(MonthlyBudget)
-        .filter(MonthlyBudget.room_id == room_id, MonthlyBudget.month == month_label)
-        .first()
-    )
-    if row:
-        row.expected_total = expected
-    else:
-        db.add(MonthlyBudget(room_id=room_id, month=month_label, expected_total=expected))
+def month_snapshot(db: Session, room_id: int, label: str):
+    """Per-member expected contributions for a month: [(user_id, name, Decimal)].
+
+    Current/future month: sync snapshot rows from active members (so the
+    month freezes as it becomes history). Past month: read snapshot rows
+    only — viewing history NEVER writes. If a past month predates
+    snapshots, fall back to current members without persisting.
+    Returns (rows, budget_total Decimal, is_snapshot bool).
+    """
+    today = today_ist()
+    current_label = f"{today.year:04d}-{today.month:02d}"
+    rows = (db.query(MonthlyMemberSnapshot)
+            .filter(MonthlyMemberSnapshot.room_id == room_id,
+                    MonthlyMemberSnapshot.month == label)
+            .order_by(MonthlyMemberSnapshot.id).all())
+    if label >= current_label:
+        by_user = {r.user_id: r for r in rows}
+        changed = False
+        for m in active_members(db, room_id):
+            expected = dec(m.effective_contribution)
+            row = by_user.get(m.user_id)
+            if row is None:
+                row = MonthlyMemberSnapshot(
+                    room_id=room_id, month=label, user_id=m.user_id,
+                    member_name=m.user.name, expected_amount=expected)
+                db.add(row); rows.append(row); changed = True
+            elif dec(row.expected_amount) != expected or row.member_name != m.user.name:
+                row.expected_amount = expected
+                row.member_name = m.user.name
+                changed = True
+        # Budget total mirrors the snapshot for the live month.
+        total = sum((dec(r.expected_amount) for r in rows), Decimal("0"))
+        budget_row = (db.query(MonthlyBudget)
+                      .filter(MonthlyBudget.room_id == room_id,
+                              MonthlyBudget.month == label).first())
+        if budget_row is None:
+            db.add(MonthlyBudget(room_id=room_id, month=label, expected_total=total))
+            changed = True
+        elif dec(budget_row.expected_total) != total:
+            budget_row.expected_total = total
+            changed = True
+        if changed:
+            db.commit()
+        return ([(r.user_id, r.member_name, dec(r.expected_amount)) for r in rows],
+                total, True)
+    if rows:
+        total = sum((dec(r.expected_amount) for r in rows), Decimal("0"))
+        return ([(r.user_id, r.member_name, dec(r.expected_amount)) for r in rows],
+                total, True)
+    # Pre-snapshot history. If the month has real activity (or a legacy
+    # budget row), backfill snapshot rows ONCE from current effective
+    # amounts, then never touch them again — later member/amount changes
+    # cannot rewrite that month. Months before the room existed (no
+    # activity) report zero instead of inventing a budget.
+    budget_row = (db.query(MonthlyBudget)
+                  .filter(MonthlyBudget.room_id == room_id,
+                          MonthlyBudget.month == label).first())
+    _, m_start, m_next, _, _ = parse_month(label)
+    has_activity = bool(
+        db.query(Contribution.id).filter(
+            Contribution.room_id == room_id,
+            Contribution.date >= m_start, Contribution.date < m_next).first()
+        or db.query(Expense.id).filter(
+            Expense.room_id == room_id,
+            Expense.date >= m_start, Expense.date < m_next).first())
+    if not has_activity and budget_row is None:
+        return [], Decimal("0"), True
+    members = active_members(db, room_id)
+    est_rows = []
+    for m in members:
+        row = MonthlyMemberSnapshot(
+            room_id=room_id, month=label, user_id=m.user_id,
+            member_name=m.user.name, expected_amount=dec(m.effective_contribution))
+        db.add(row); est_rows.append(row)
     db.commit()
+    total = dec(budget_row.expected_total) if budget_row else sum(
+        (dec(r.expected_amount) for r in est_rows), Decimal("0"))
+    return ([(r.user_id, r.member_name, dec(r.expected_amount)) for r in est_rows],
+            total, True)
+
+
+def contribution_status(expected: Decimal, paid: Decimal) -> str:
+    if expected <= 0:
+        return "Exempt"
+    if paid >= expected:
+        return "Paid"
+    if paid > 0:
+        return "Partially Paid"
+    return "Pending"
 
 
 def generate_invite_code(db: Session) -> str:
@@ -502,7 +705,8 @@ def health():
 
 
 @app.post("/api/auth/register", status_code=201)
-def register(payload: RegisterIn, db: Session = Depends(get_db)):
+def register(payload: RegisterIn, request: Request, db: Session = Depends(get_db)):
+    rate_limit(request, "register", 10)
     if db.query(User).filter(User.email == payload.email).first():
         raise HTTPException(status_code=409, detail="Email already registered")
     user = User(
@@ -518,7 +722,8 @@ def register(payload: RegisterIn, db: Session = Depends(get_db)):
 
 
 @app.post("/api/auth/login")
-def login(payload: LoginIn, db: Session = Depends(get_db)):
+def login(payload: LoginIn, request: Request, db: Session = Depends(get_db)):
+    rate_limit(request, "login", 20)
     user = db.query(User).filter(User.email == payload.email).first()
     if not user or not verify_password(payload.password, user.password_hash):
         raise HTTPException(status_code=401, detail="Invalid email or password")
@@ -575,7 +780,7 @@ def create_room(payload: RoomCreateIn, user: User = Depends(get_current_user),
     room = Room(
         name=payload.name.strip(),
         invite_code=generate_invite_code(db),
-        default_contribution=payload.default_contribution,
+        default_contribution=dec(payload.default_contribution),
         created_by=user.id,
     )
     db.add(room)
@@ -587,8 +792,10 @@ def create_room(payload: RoomCreateIn, user: User = Depends(get_current_user),
 
 
 @app.post("/api/rooms/join")
-def join_room(payload: RoomJoinIn, user: User = Depends(get_current_user),
+def join_room(payload: RoomJoinIn, request: Request,
+              user: User = Depends(get_current_user),
               db: Session = Depends(get_db)):
+    rate_limit(request, "join", 10)  # invite-code guessing guard
     room = (
         db.query(Room)
         .filter(func.upper(Room.invite_code) == payload.invite_code.strip().upper())
@@ -638,7 +845,7 @@ def patch_room(payload: RoomPatchIn, user: User = Depends(get_current_user),
     if payload.name is not None:
         room.name = payload.name.strip()
     if payload.default_contribution is not None:
-        room.default_contribution = payload.default_contribution
+        room.default_contribution = dec(payload.default_contribution)
     db.commit()
     db.refresh(room)
     return room_dict(room, role=membership.role)
@@ -722,7 +929,8 @@ def patch_member(user_id: int, payload: MemberPatchIn,
     if not target:
         raise HTTPException(status_code=404, detail="Member not found in your room")
     if "monthly_contribution" in payload.model_fields_set:
-        target.monthly_contribution = payload.monthly_contribution  # null resets
+        target.monthly_contribution = (dec(payload.monthly_contribution)
+                                       if payload.monthly_contribution is not None else None)
     db.commit()
     db.refresh(target)
     return member_dict(target)
@@ -739,49 +947,40 @@ def dashboard(month: Optional[str] = Query(default=None),
     room_id = membership.room_id
     label, start, nxt, prev_label, prev_start = parse_month(month)
 
+    snap_rows, budget, is_snapshot = month_snapshot(db, room_id, label)
     members = active_members(db, room_id)
-    budget = money(sum(m.effective_contribution for m in members))
-    upsert_budget(db, room_id, label, budget)
 
     collected = _sum(db, Contribution, room_id, start, nxt)
-    expenses = _sum(db, Expense, room_id, start, nxt)
-    balance = money(collected - expenses)
+    room_expenses = _expense_sum(db, room_id, start, nxt, "Room Fund")
+    personal_expenses = _expense_sum(db, room_id, start, nxt, "Personal")
+    # Room balance: personal expenses never reduce the shared fund.
+    balance = collected - room_expenses
 
     prev_collected = _sum(db, Contribution, room_id, prev_start, start)
-    prev_expenses = _sum(db, Expense, room_id, prev_start, start)
-    carry_forward = money(
-        _sum(db, Contribution, room_id, None, start)
-        - _sum(db, Expense, room_id, None, start)
-    )
+    prev_room_expenses = _expense_sum(db, room_id, prev_start, start, "Room Fund")
+    prev_personal = _expense_sum(db, room_id, prev_start, start, "Personal")
+    carry_forward = (_sum(db, Contribution, room_id, None, start)
+                     - _expense_sum(db, room_id, None, start, "Room Fund"))
 
-    today = date.today()
-    today_expenses = _sum(db, Expense, room_id, today, today + timedelta(days=1))
+    today = today_ist()
+    today_room = _expense_sum(db, room_id, today, today + timedelta(days=1), "Room Fund")
+    today_personal = _expense_sum(db, room_id, today, today + timedelta(days=1), "Personal")
 
     member_status = []
-    for m in members:
-        expected = money(m.effective_contribution)
-        paid = money(
+    pending_total = Decimal("0")
+    for user_id, name, expected in snap_rows:
+        paid = dec(
             db.query(func.coalesce(func.sum(Contribution.amount), 0))
-            .filter(
-                Contribution.room_id == room_id,
-                Contribution.member_user_id == m.user_id,
-                Contribution.date >= start,
-                Contribution.date < nxt,
-            )
-            .scalar()
-        )
-        if paid >= expected and expected > 0:
-            status = "Paid"
-        elif paid > 0:
-            status = "Partially Paid"
-        else:
-            status = "Pending"
+            .filter(Contribution.room_id == room_id,
+                    Contribution.member_user_id == user_id,
+                    Contribution.date >= start, Contribution.date < nxt)
+            .scalar())
+        pending_total += max(expected - paid, Decimal("0"))
         member_status.append({
-            "user_id": m.user_id,
-            "name": m.user.name,
-            "expected": expected,
-            "paid": paid,
-            "status": status,
+            "user_id": user_id, "name": name,
+            "expected": money(expected), "paid": money(paid),
+            "pending": money(max(expected - paid, Decimal("0"))),
+            "status": contribution_status(expected, paid),
         })
 
     if label == f"{today.year:04d}-{today.month:02d}":
@@ -790,19 +989,26 @@ def dashboard(month: Optional[str] = Query(default=None),
     return {
         "month": label,
         "members_count": len(members),
-        "monthly_budget": budget,
-        "total_collected": collected,
-        "total_expenses": expenses,
-        "remaining_balance": balance,
-        "pending_contributions": money(max(budget - collected, 0)),
-        "today_expenses": today_expenses,
-        "month_expenses": expenses,
-        "carry_forward_balance": carry_forward,
+        "monthly_budget": money(budget),
+        "budget_is_snapshot": is_snapshot,
+        "total_collected": money(collected),
+        "total_expenses": money(room_expenses),
+        "room_fund_expenses": money(room_expenses),
+        "personal_expenses": money(personal_expenses),
+        "remaining_balance": money(balance),
+        "pending_contributions": money(pending_total),
+        "today_expenses": money(today_room),
+        "today_room_fund_expenses": money(today_room),
+        "today_personal_expenses": money(today_personal),
+        "month_expenses": money(room_expenses),
+        "carry_forward_balance": money(carry_forward),
         "previous_month": {
             "month": prev_label,
-            "collected": prev_collected,
-            "expenses": prev_expenses,
-            "balance": money(prev_collected - prev_expenses),
+            "collected": money(prev_collected),
+            "expenses": money(prev_room_expenses),
+            "room_fund_expenses": money(prev_room_expenses),
+            "personal_expenses": money(prev_personal),
+            "balance": money(prev_collected - prev_room_expenses),
         },
         "member_status": member_status,
     }
@@ -875,7 +1081,7 @@ def create_contribution(payload: ContributionIn,
     contribution = Contribution(
         room_id=membership.room_id,
         member_user_id=member_user_id,
-        amount=payload.amount,
+        amount=dec(payload.amount),
         date=payload.date,
         method=payload.method,
         reference=payload.reference,
@@ -909,6 +1115,8 @@ def patch_contribution(contribution_id: int, payload: ContributionPatchIn,
             )
         require_room_member(db, membership.room_id, data["member_user_id"])
     for field, value in data.items():
+        if field == "amount" and value is not None:
+            value = dec(value)
         if value is not None or field in ("reference", "notes"):
             setattr(c, field, value)
     db.commit()
@@ -1004,15 +1212,25 @@ def list_expenses(month: Optional[str] = Query(default=None),
         q = q.filter(Expense.purchased_by == member_id)
 
     rows = q.order_by(Expense.date.desc(), Expense.id.desc()).all()
-    filtered_total = money(sum(float(r.amount) for r in rows))
+    filtered_room = sum((dec(r.amount) for r in rows
+                         if (r.payment_source or "Room Fund").lower() != "personal"),
+                        Decimal("0"))
+    filtered_personal = sum((dec(r.amount) for r in rows
+                             if (r.payment_source or "").lower() == "personal"),
+                            Decimal("0"))
 
-    today = date.today()
+    today = today_ist()
     week_start = today - timedelta(days=today.weekday())  # Monday
     totals = {
-        "today": _sum(db, Expense, room_id, today, today + timedelta(days=1)),
-        "week": _sum(db, Expense, room_id, week_start, week_start + timedelta(days=7)),
-        "month": _sum(db, Expense, room_id, m_start, m_next),
-        "filtered_total": filtered_total,
+        "today": money(_expense_sum(db, room_id, today, today + timedelta(days=1))),
+        "today_personal": money(_expense_sum(
+            db, room_id, today, today + timedelta(days=1), "Personal")),
+        "week": money(_expense_sum(db, room_id, week_start, week_start + timedelta(days=7))),
+        "month": money(_expense_sum(db, room_id, m_start, m_next)),
+        "month_personal": money(_expense_sum(db, room_id, m_start, m_next, "Personal")),
+        "filtered_total": money(filtered_room + filtered_personal),
+        "filtered_room_fund": money(filtered_room),
+        "filtered_personal": money(filtered_personal),
     }
     return {"items": [expense_dict(e) for e in rows], "totals": totals}
 
@@ -1022,12 +1240,16 @@ def create_expense(payload: ExpenseIn, user: User = Depends(get_current_user),
                    db: Session = Depends(get_db)):
     membership = require_room(db, user)
     purchased_by = payload.purchased_by or user.id
+    if purchased_by != user.id and membership.role != "admin":
+        raise HTTPException(
+            status_code=403,
+            detail="Only an admin can record an expense for someone else")
     purchaser = require_room_member(db, membership.room_id, purchased_by)
     category = get_or_create_category(db, payload.category)
     expense = Expense(
         room_id=membership.room_id,
         title=payload.title.strip(),
-        amount=payload.amount,
+        amount=dec(payload.amount),
         category_id=category.id,
         date=payload.date,
         purchased_by=purchased_by,
@@ -1048,16 +1270,14 @@ def create_expense(payload: ExpenseIn, user: User = Depends(get_current_user),
     label, start, nxt, _, _ = parse_month(
         f"{payload.date.year:04d}-{payload.date.month:02d}"
     )
-    balance = money(
-        _sum(db, Contribution, membership.room_id, start, nxt)
-        - _sum(db, Expense, membership.room_id, start, nxt)
-    )
+    balance = (_sum(db, Contribution, membership.room_id, start, nxt)
+               - _expense_sum(db, membership.room_id, start, nxt, "Room Fund"))
     if balance < LOW_BALANCE_THRESHOLD:
         notify(
             db, membership.room_id, None, "low_balance", "Low balance",
             f"Room balance for {label} is ₹{balance:,.0f}. "
             "Consider collecting contributions.",
-            dedupe_key=f"low_balance:{membership.room_id}:{date.today().isoformat()}",
+            dedupe_key=f"low_balance:{membership.room_id}:{today_ist().isoformat()}",
         )
     db.commit()
     db.refresh(expense)
@@ -1076,8 +1296,13 @@ def patch_expense(expense_id: int, payload: ExpensePatchIn,
     if data.get("category"):
         e.category_id = get_or_create_category(db, data.pop("category")).id
     if data.get("purchased_by") is not None:
+        if data["purchased_by"] != e.purchased_by and membership.role != "admin":
+            raise HTTPException(
+                status_code=403, detail="Only an admin can reassign an expense")
         require_room_member(db, membership.room_id, data["purchased_by"])
     for field, value in data.items():
+        if field == "amount" and value is not None:
+            value = dec(value)
         if value is not None or field in ("description", "bill_image_url"):
             setattr(e, field, value)
     db.commit()
@@ -1106,57 +1331,105 @@ def reports(month: Optional[str] = Query(default=None),
             db: Session = Depends(get_db)):
     membership = require_room(db, user)
     room_id = membership.room_id
-    label, start, nxt, _, prev_start = parse_month(month)
+    label, start, nxt, prev_label, prev_start = parse_month(month)
+    room_fund_only = func.lower(func.coalesce(Expense.payment_source, "room fund")) != "personal"
 
     daily_rows = (
         db.query(Expense.date, func.coalesce(func.sum(Expense.amount), 0))
-        .filter(Expense.room_id == room_id,
+        .filter(Expense.room_id == room_id, room_fund_only,
                 Expense.date >= start, Expense.date < nxt)
-        .group_by(Expense.date)
-        .order_by(Expense.date)
-        .all()
-    )
+        .group_by(Expense.date).order_by(Expense.date).all())
     category_rows = (
         db.query(ExpenseCategory.name, func.coalesce(func.sum(Expense.amount), 0))
         .join(Expense, Expense.category_id == ExpenseCategory.id)
-        .filter(Expense.room_id == room_id,
+        .filter(Expense.room_id == room_id, room_fund_only,
                 Expense.date >= start, Expense.date < nxt)
         .group_by(ExpenseCategory.name)
-        .order_by(func.sum(Expense.amount).desc())
-        .all()
-    )
+        .order_by(func.sum(Expense.amount).desc()).all())
     member_rows = (
         db.query(User.name, func.coalesce(func.sum(Contribution.amount), 0))
         .join(Contribution, Contribution.member_user_id == User.id)
         .filter(Contribution.room_id == room_id,
                 Contribution.date >= start, Contribution.date < nxt)
         .group_by(User.id, User.name)
-        .order_by(func.sum(Contribution.amount).desc())
-        .all()
-    )
+        .order_by(func.sum(Contribution.amount).desc()).all())
 
-    budget = money(sum(m.effective_contribution for m in active_members(db, room_id)))
-    upsert_budget(db, room_id, label, budget)
+    snap_rows, budget, is_snapshot = month_snapshot(db, room_id, label)
     collected = _sum(db, Contribution, room_id, start, nxt)
-    spent = _sum(db, Expense, room_id, start, nxt)
+    spent = _expense_sum(db, room_id, start, nxt, "Room Fund")
+    personal = _expense_sum(db, room_id, start, nxt, "Personal")
+    prev_collected = _sum(db, Contribution, room_id, prev_start, start)
+    prev_spent = _expense_sum(db, room_id, prev_start, start, "Room Fund")
+    prev_personal = _expense_sum(db, room_id, prev_start, start, "Personal")
+
+    # Member-wise summary (snapshot expected + actuals).
+    member_summary = []
+    for user_id, name, expected in snap_rows:
+        paid = dec(db.query(func.coalesce(func.sum(Contribution.amount), 0))
+                   .filter(Contribution.room_id == room_id,
+                           Contribution.member_user_id == user_id,
+                           Contribution.date >= start, Contribution.date < nxt)
+                   .scalar())
+        bought_room = dec(db.query(func.coalesce(func.sum(Expense.amount), 0))
+                          .filter(Expense.room_id == room_id, room_fund_only,
+                                  Expense.purchased_by == user_id,
+                                  Expense.date >= start, Expense.date < nxt).scalar())
+        bought_personal = dec(db.query(func.coalesce(func.sum(Expense.amount), 0))
+                              .filter(Expense.room_id == room_id,
+                                      func.lower(func.coalesce(
+                                          Expense.payment_source, "")) == "personal",
+                                      Expense.purchased_by == user_id,
+                                      Expense.date >= start, Expense.date < nxt).scalar())
+        member_summary.append({
+            "user_id": user_id, "name": name, "expected": money(expected),
+            "contributed": money(paid), "pending": money(max(expected - paid, Decimal("0"))),
+            "status": contribution_status(expected, paid),
+            "room_fund_purchases": money(bought_room),
+            "personal_expenses": money(bought_personal),
+        })
+
+    # Shared-fund transaction history with running balance (this month).
+    txns = []
+    for c in (db.query(Contribution)
+              .filter(Contribution.room_id == room_id,
+                      Contribution.date >= start, Contribution.date < nxt).all()):
+        txns.append({"date": c.date, "id": c.id, "kind": "contribution",
+                     "label": f"Contribution — {c.member.name if c.member else ''}",
+                     "amount": dec(c.amount)})
+    for e in (db.query(Expense)
+              .filter(Expense.room_id == room_id, room_fund_only,
+                      Expense.date >= start, Expense.date < nxt).all()):
+        txns.append({"date": e.date, "id": e.id, "kind": "expense",
+                     "label": e.title, "amount": -dec(e.amount)})
+    txns.sort(key=lambda t: (t["date"], t["kind"], t["id"]))
+    running = (_sum(db, Contribution, room_id, None, start)
+               - _expense_sum(db, room_id, None, start, "Room Fund"))
+    fund_history = []
+    for t in txns:
+        running += t["amount"]
+        fund_history.append({"date": t["date"].isoformat(), "kind": t["kind"],
+                             "label": t["label"], "amount": money(t["amount"]),
+                             "balance_after": money(running)})
 
     return {
+        "month": label,
         "daily": [{"date": d.isoformat(), "total": money(t)} for d, t in daily_rows],
         "by_category": [{"category": c, "total": money(t)} for c, t in category_rows],
-        "by_member_contributions": [
-            {"name": n, "total": money(t)} for n, t in member_rows
-        ],
+        "by_member_contributions": [{"name": n, "total": money(t)} for n, t in member_rows],
+        "member_summary": member_summary,
+        "fund_history": fund_history,
         "budget_vs_spending": {
-            "budget": budget,
-            "collected": collected,
-            "spent": spent,
+            "budget": money(budget), "budget_is_snapshot": is_snapshot,
+            "collected": money(collected), "spent": money(spent),
+            "room_fund_expenses": money(spent), "personal_expenses": money(personal),
+            "balance": money(collected - spent),
         },
         "previous_month_comparison": {
-            "current": {"collected": collected, "expenses": spent},
-            "previous": {
-                "collected": _sum(db, Contribution, room_id, prev_start, start),
-                "expenses": _sum(db, Expense, room_id, prev_start, start),
-            },
+            "current": {"collected": money(collected), "expenses": money(spent),
+                        "personal_expenses": money(personal)},
+            "previous": {"month": prev_label, "collected": money(prev_collected),
+                         "expenses": money(prev_spent),
+                         "personal_expenses": money(prev_personal)},
         },
     }
 
@@ -1191,6 +1464,9 @@ def list_cooking(user: User = Depends(get_current_user),
 def upsert_cooking(payload: CookingIn, user: User = Depends(get_current_user),
                    db: Session = Depends(get_db)):
     membership = require_room(db, user)
+    if payload.member_user_id != user.id and membership.role != "admin":
+        raise HTTPException(
+            status_code=403, detail="Only an admin can assign cooking to someone else")
     require_room_member(db, membership.room_id, payload.member_user_id)
     row = (
         db.query(CookingSchedule)
@@ -1235,19 +1511,107 @@ def delete_cooking(schedule_id: int, user: User = Depends(get_current_user),
 
 
 # --------------------------------------------------------------------------
+# Grocery shopping list
+# --------------------------------------------------------------------------
+def shopping_dict(i: ShoppingItem) -> dict:
+    return {"id": i.id, "item": i.item, "quantity": i.quantity,
+            "estimated_price": money(i.estimated_price) if i.estimated_price is not None else None,
+            "status": i.status, "added_by": i.added_by,
+            "added_by_name": i.adder.name if i.adder else None,
+            "bought_by_name": i.buyer.name if i.buyer else None,
+            "created_at": i.created_at.isoformat() if i.created_at else None}
+
+
+@app.get("/api/shopping")
+def list_shopping(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    membership = require_room(db, user)
+    rows = (db.query(ShoppingItem)
+            .filter(ShoppingItem.room_id == membership.room_id)
+            .order_by(ShoppingItem.status.asc(), ShoppingItem.id.desc()).all())
+    pending_total = sum((dec(r.estimated_price) for r in rows
+                         if r.status == "pending" and r.estimated_price is not None),
+                        Decimal("0"))
+    return {"items": [shopping_dict(r) for r in rows],
+            "pending_estimated_total": money(pending_total)}
+
+
+@app.post("/api/shopping", status_code=201)
+def create_shopping(payload: ShoppingItemIn, user: User = Depends(get_current_user),
+                    db: Session = Depends(get_db)):
+    membership = require_room(db, user)
+    item = ShoppingItem(room_id=membership.room_id, item=payload.item.strip(),
+                        quantity=(payload.quantity or "").strip() or None,
+                        estimated_price=(dec(payload.estimated_price)
+                                         if payload.estimated_price is not None else None),
+                        status="pending", added_by=user.id)
+    db.add(item); db.commit(); db.refresh(item)
+    return shopping_dict(item)
+
+
+def _get_shopping(db, membership, item_id):
+    row = db.query(ShoppingItem).filter(ShoppingItem.id == item_id).first()
+    if not row:
+        raise HTTPException(status_code=404, detail="Shopping item not found")
+    if row.room_id != membership.room_id:
+        raise HTTPException(status_code=403, detail="Item belongs to another room")
+    return row
+
+
+@app.patch("/api/shopping/{item_id}")
+def patch_shopping(item_id: int, payload: ShoppingItemPatchIn,
+                   user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    membership = require_room(db, user)
+    row = _get_shopping(db, membership, item_id)
+    data = payload.model_dump(exclude_unset=True)
+    if "item" in data and data["item"]:
+        row.item = data["item"].strip()
+    if "quantity" in data:
+        row.quantity = (data["quantity"] or "").strip() or None
+    if "estimated_price" in data:
+        row.estimated_price = (dec(data["estimated_price"])
+                               if data["estimated_price"] is not None else None)
+    if data.get("status"):
+        row.status = data["status"]
+        row.bought_by = user.id if data["status"] == "bought" else None
+    db.commit(); db.refresh(row)
+    return shopping_dict(row)
+
+
+@app.delete("/api/shopping/{item_id}")
+def delete_shopping(item_id: int, user: User = Depends(get_current_user),
+                    db: Session = Depends(get_db)):
+    membership = require_room(db, user)
+    row = _get_shopping(db, membership, item_id)
+    if membership.role != "admin" and row.added_by != user.id:
+        raise HTTPException(status_code=403, detail="Only the adder or an admin can delete this")
+    db.delete(row); db.commit()
+    return {"detail": "Shopping item deleted", "id": item_id}
+
+
+# --------------------------------------------------------------------------
 # Notifications
 # --------------------------------------------------------------------------
-def notification_dict(n: Notification) -> dict:
+def notification_dict(n: Notification, read_ids=None) -> dict:
+    is_read = (n.id in read_ids) if read_ids is not None else bool(n.is_read)
     return {
-        "id": n.id,
-        "room_id": n.room_id,
-        "user_id": n.user_id,
-        "type": n.type,
-        "title": n.title,
-        "message": n.message,
-        "is_read": bool(n.is_read),
+        "id": n.id, "room_id": n.room_id, "user_id": n.user_id,
+        "type": n.type, "title": n.title, "message": n.message,
+        "is_read": bool(is_read),
         "created_at": n.created_at.isoformat() if n.created_at else None,
     }
+
+
+def _read_ids(db: Session, user_id: int):
+    return {r.notification_id for r in
+            db.query(NotificationRead).filter(NotificationRead.user_id == user_id).all()}
+
+
+def _mark_read(db: Session, notification_id: int, user_id: int) -> None:
+    exists = (db.query(NotificationRead)
+              .filter(NotificationRead.notification_id == notification_id,
+                      NotificationRead.user_id == user_id).first())
+    if not exists:
+        db.add(NotificationRead(notification_id=notification_id, user_id=user_id))
 
 
 def _visible_notifications(db: Session, membership: RoomMember, user: User):
@@ -1268,18 +1632,20 @@ def list_notifications(user: User = Depends(get_current_user),
         .limit(100)
         .all()
     )
-    return [notification_dict(n) for n in rows]
+    read_ids = _read_ids(db, user.id)
+    return [notification_dict(n, read_ids) for n in rows]
 
 
 @app.post("/api/notifications/read-all")
 def read_all_notifications(user: User = Depends(get_current_user),
                            db: Session = Depends(get_db)):
     membership = require_room(db, user)
-    updated = (
-        _visible_notifications(db, membership, user)
-        .filter(Notification.is_read.is_(False))
-        .update({Notification.is_read: True}, synchronize_session=False)
-    )
+    read_ids = _read_ids(db, user.id)
+    updated = 0
+    for n in _visible_notifications(db, membership, user).all():
+        if n.id not in read_ids:
+            _mark_read(db, n.id, user.id)
+            updated += 1
     db.commit()
     return {"detail": "All notifications marked as read", "updated": updated}
 
@@ -1300,10 +1666,9 @@ def read_notification(notification_id: int,
         if exists:
             raise HTTPException(status_code=403, detail="Notification is not yours")
         raise HTTPException(status_code=404, detail="Notification not found")
-    n.is_read = True
+    _mark_read(db, n.id, user.id)
     db.commit()
-    db.refresh(n)
-    return notification_dict(n)
+    return notification_dict(n, {n.id})
 
 
 # --------------------------------------------------------------------------
@@ -1367,12 +1732,13 @@ def _gemini(prompt: str) -> str:
 
 
 def _room_context(db, room_id):
-    today = date.today()
+    today = today_ist()
     start = date(today.year, today.month, 1)
     nxt = date(today.year + (today.month == 12), today.month % 12 + 1, 1)
     members = active_members(db, room_id)
     collected = _sum(db, Contribution, room_id, start, nxt)
-    expenses = _sum(db, Expense, room_id, start, nxt)
+    expenses = _expense_sum(db, room_id, start, nxt, "Room Fund")
+    personal = _expense_sum(db, room_id, start, nxt, "Personal")
     recent = (db.query(Expense).filter(Expense.room_id == room_id)
               .order_by(Expense.date.desc(), Expense.id.desc()).limit(40).all())
     contribs = (db.query(Contribution).filter(Contribution.room_id == room_id,
@@ -1380,11 +1746,12 @@ def _room_context(db, room_id):
     names = {m.user_id: m.user.name for m in members}
     lines = [f"Room members: {', '.join(names.values())}",
              f"This month ({start:%B %Y}): collected Rs{collected:,.0f}, "
-             f"spent Rs{expenses:,.0f}, balance Rs{collected-expenses:,.0f}"]
+             f"room fund spent Rs{expenses:,.0f}, balance Rs{collected-expenses:,.0f} "
+             f"(personal expenses Rs{personal:,.0f} do NOT reduce room balance)"]
     lines.append("Contributions this month: " + (
         ", ".join(f"{names.get(c.member_user_id,'?')} Rs{c.amount:,.0f}" for c in contribs) or "none"))
     lines.append("Recent expenses: " + (
-        "; ".join(f"{e.date} {e.title} Rs{e.amount:,.0f} ({e.category}) by {names.get(e.purchased_by,'?')}"
+        "; ".join(f"{e.date} {e.title} Rs{e.amount:,.0f} ({e.category.name if e.category else 'Other'}, {e.payment_source or 'Room Fund'}) by {names.get(e.purchased_by,'?')}"
                   for e in recent) or "none"))
     return "\n".join(lines)
 
@@ -1415,11 +1782,19 @@ def ai_parse_expense(payload: AiExpenseIn, user: User = Depends(get_current_user
         "\"category\": \"Vegetables\"} where category is one of: " + cats +
         ". Text: " + payload.text)
     raw = _gemini(prompt)
+    allowed = {c.lower(): c for c in cats.split(", ")}
     try:
         start_i, end_i = raw.index("{"), raw.rindex("}") + 1
         data = _json.loads(raw[start_i:end_i])
-        return {"title": str(data["title"])[:100], "amount": float(data["amount"]),
-                "category": str(data.get("category", "Other"))}
+        title = str(data["title"]).strip()[:100]
+        amount = dec(data["amount"])
+        category = allowed.get(str(data.get("category", "Other")).strip().lower(), "Other")
+        if not title or amount <= 0 or amount > 100000:
+            raise ValueError("invalid extracted expense")
+        return {"title": title, "amount": money(amount), "category": category,
+                "payment_source": "Room Fund", "needs_confirmation": True}
+    except HTTPException:
+        raise
     except Exception:
         raise HTTPException(status_code=422, detail="Could not understand. Try: Vegetables 150 rupees")
 
@@ -1493,12 +1868,16 @@ def _send_push(db, user_ids, title, body):
 
 
 @app.post("/api/push/daily-check")
-def push_daily_check(db: Session = Depends(get_db)):
+def push_daily_check(request: Request, db: Session = Depends(get_db)):
+    cron_secret = os.getenv("PUSH_CRON_SECRET", "")
+    if cron_secret:
+        provided = request.headers.get("X-Cron-Secret", "")
+        if not secrets.compare_digest(provided, cron_secret):
+            raise HTTPException(status_code=401, detail="Invalid cron secret")
     """Called by a daily scheduler: if a room added no expense today,
     push a reminder to all its members (once per day per room)."""
-    from datetime import timezone as _tz
-    now_ist = datetime.now(_tz(timedelta(hours=5, minutes=30)))
-    today = now_ist.date()  # IST
+    current_ist = now_ist()
+    today = current_ist.date()  # IST
     sent_total, rooms_notified = 0, 0
     for room in db.query(Room).all():
         has_expense = (db.query(Expense)
@@ -1506,7 +1885,7 @@ def push_daily_check(db: Session = Depends(get_db)):
                        .first())
         if has_expense:
             continue
-        dedupe = f"push-reminder-{room.id}-{today.isoformat()}-{now_ist.hour}"  # once per time slot
+        dedupe = f"push-reminder-{room.id}-{today.isoformat()}-{current_ist.hour}"  # once per time slot
         if db.query(Notification).filter(Notification.dedupe_key == dedupe).first():
             continue
         members = active_members(db, room.id)

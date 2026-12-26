@@ -5,7 +5,7 @@ import {
 } from 'recharts'
 import { Download, Printer } from 'lucide-react'
 import api from '../api/client'
-import { EmptyState, ErrorState, MonthSelector, PageHeader, Spinner } from '../components/ui'
+import { EmptyState, ErrorState, MonthSelector, PageHeader, Spinner, StatusBadge } from '../components/ui'
 import { useToast } from '../context/ToastContext'
 import { currentMonth, downloadCSV, errMsg, fmtDate, inr, monthLabel } from '../utils/format'
 
@@ -68,7 +68,8 @@ export default function ReportsPage() {
   const budgetData = [
     { name: 'Budget', amount: Number(bvs.budget) || 0 },
     { name: 'Collected', amount: Number(bvs.collected) || 0 },
-    { name: 'Spent', amount: Number(bvs.spent) || 0 },
+    { name: 'Room fund spent', amount: Number(bvs.spent) || 0 },
+    { name: 'Personal', amount: Number(bvs.personal_expenses) || 0 },
   ]
   const cmp = data?.previous_month_comparison || {}
   const cmpData = [
@@ -87,7 +88,7 @@ export default function ReportsPage() {
 
       <div className="print-only mb-6">
         <h1 style={{ fontSize: 22, fontWeight: 800 }}>RoomMate — Monthly Report</h1>
-        <p>{monthLabel(month)} · Budget {inr(bvs.budget)} · Collected {inr(bvs.collected)} · Spent {inr(bvs.spent)} · Balance {inr((Number(bvs.collected) || 0) - (Number(bvs.spent) || 0))}</p>
+        <p>{monthLabel(month)} · Budget {inr(bvs.budget)} · Collected {inr(bvs.collected)} · Room fund spent {inr(bvs.spent)} · Personal {inr(bvs.personal_expenses)} · Balance {inr(bvs.balance ?? (Number(bvs.collected) || 0) - (Number(bvs.spent) || 0))}</p>
       </div>
 
       {loading ? <Spinner label="Loading reports…" />
@@ -141,7 +142,7 @@ export default function ReportsPage() {
                   <YAxis tick={axisTick} tickFormatter={(v) => `₹${v}`} width={64} />
                   <Tooltip formatter={tooltipFmt} />
                   <Bar dataKey="amount" name="Amount" radius={[5, 5, 0, 0]}>
-                    {budgetData.map((b, i) => <Cell key={b.name} fill={['#102344', '#059669', '#ef4444'][i]} />)}
+                    {budgetData.map((b, i) => <Cell key={b.name} fill={['#102344', '#059669', '#ef4444', '#f97316'][i]} />)}
                   </Bar>
                 </BarChart>
               </ResponsiveContainer>
@@ -160,6 +161,52 @@ export default function ReportsPage() {
                 </LineChart>
               </ResponsiveContainer>
             </ChartCard>
+
+            {!!data?.member_summary?.length && (
+              <section className="card overflow-x-auto p-5 xl:col-span-2">
+                <h2 className="font-bold text-navy-900">Member-wise summary</h2>
+                <p className="mb-3 text-xs text-slate-500">Expected is the frozen monthly snapshot. Personal expenses do not reduce the room balance.</p>
+                <table className="w-full min-w-[640px] text-left text-sm">
+                  <thead><tr className="border-b border-slate-100 text-xs uppercase tracking-wide text-slate-400">
+                    <th className="py-2 pr-3">Member</th><th className="py-2 pr-3">Expected</th><th className="py-2 pr-3">Contributed</th>
+                    <th className="py-2 pr-3">Pending</th><th className="py-2 pr-3">Status</th>
+                    <th className="py-2 pr-3">Room purchases</th><th className="py-2">Personal</th>
+                  </tr></thead>
+                  <tbody>
+                    {data.member_summary.map((m) => (
+                      <tr key={m.user_id} className="border-b border-slate-50">
+                        <td className="py-2.5 pr-3 font-semibold text-navy-900">{m.name}</td>
+                        <td className="py-2.5 pr-3">{inr(m.expected)}</td>
+                        <td className="py-2.5 pr-3">{inr(m.contributed)}</td>
+                        <td className="py-2.5 pr-3">{inr(m.pending)}</td>
+                        <td className="py-2.5 pr-3"><StatusBadge status={m.status} /></td>
+                        <td className="py-2.5 pr-3">{inr(m.room_fund_purchases)}</td>
+                        <td className="py-2.5">{inr(m.personal_expenses)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </section>
+            )}
+
+            {!!data?.fund_history?.length && (
+              <section className="card p-5 xl:col-span-2">
+                <h2 className="font-bold text-navy-900">Shared fund history</h2>
+                <p className="mb-3 text-xs text-slate-500">Contributions in, room-fund expenses out, running balance.</p>
+                <ul className="divide-y divide-slate-50">
+                  {data.fund_history.map((t, i) => (
+                    <li key={i} className="flex flex-wrap items-center gap-3 py-2.5 text-sm">
+                      <span className="w-24 shrink-0 text-slate-400">{fmtDate(t.date)}</span>
+                      <span className="min-w-0 flex-1 truncate font-medium text-navy-900">{t.label}</span>
+                      <span className={`font-bold ${Number(t.amount) >= 0 ? 'text-brand-700' : 'text-red-600'}`}>
+                        {Number(t.amount) >= 0 ? '+' : '−'}{inr(Math.abs(Number(t.amount)))}
+                      </span>
+                      <span className="w-28 text-right text-slate-500">Bal {inr(t.balance_after)}</span>
+                    </li>
+                  ))}
+                </ul>
+              </section>
+            )}
           </div>
         )}
     </div>

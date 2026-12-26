@@ -46,7 +46,15 @@ def init_db():
     """Create tables (if missing) and seed the default expense categories."""
     from models import ExpenseCategory  # local import to avoid a cycle
 
+    # Additive only: creates missing tables, never alters/drops existing
+    # ones. New indexes on existing tables are created check-first.
     Base.metadata.create_all(bind=engine)
+    for table in Base.metadata.sorted_tables:
+        for index in table.indexes:
+            try:
+                index.create(bind=engine, checkfirst=True)
+            except Exception:
+                pass  # index may already exist under another name
     db = SessionLocal()
     try:
         existing = {c.name for c in db.query(ExpenseCategory).all()}

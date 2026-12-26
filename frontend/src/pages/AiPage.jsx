@@ -3,7 +3,7 @@ import { Bot, Mic, Send, Sparkles, Square } from 'lucide-react'
 import api from '../api/client'
 import { PageHeader } from '../components/ui'
 import { useToast } from '../context/ToastContext'
-import { errMsg } from '../utils/format'
+import { errMsg, inr, todayISO } from '../utils/format'
 
 const SUGGESTIONS = [
   'Indha month evlo selavu aachu?',
@@ -20,6 +20,7 @@ export default function AiPage() {
   const [input, setInput] = useState('')
   const [busy, setBusy] = useState(false)
   const [listening, setListening] = useState(false)
+  const [preview, setPreview] = useState(null)
   const bottomRef = useRef(null)
   const recRef = useRef(null)
 
@@ -43,13 +44,29 @@ export default function AiPage() {
     push('user', `🎤 ${text}`); setBusy(true)
     try {
       const { data } = await api.post('/ai/parse-expense', { text })
-      const today = new Date().toISOString().slice(0, 10)
-      await api.post('/expenses', { title: data.title, amount: data.amount, category: data.category, date: today })
-      push('ai', `✅ Expense add panniten: ${data.title} — ₹${data.amount} (${data.category})`)
-      toast.success('Expense added')
+      // Never auto-save AI-extracted money: preview + confirm first.
+      setPreview({ title: data.title, amount: String(data.amount), category: data.category, payment_source: 'Room Fund' })
+      push('ai', 'Indha expense dhaana? Check panni confirm pannunga 👇')
     } catch (err) {
       push('ai', errMsg(err, 'Puriyala. "Vegetables 150 rupees" maadhiri sollunga.'))
     } finally { setBusy(false) }
+  }
+
+  const confirmPreview = async () => {
+    if (!preview || busy) return
+    const amount = Number(preview.amount)
+    if (!preview.title.trim() || !(amount > 0)) { toast.error('Title and a valid amount are required.'); return }
+    setBusy(true)
+    try {
+      await api.post('/expenses', {
+        title: preview.title.trim(), amount, category: preview.category,
+        date: todayISO(), payment_source: preview.payment_source,
+      })
+      push('ai', `✅ Expense add panniten: ${preview.title.trim()} — ${inr(amount)} (${preview.category}, ${preview.payment_source})`)
+      toast.success('Expense added')
+      setPreview(null)
+    } catch (err) { toast.error(errMsg(err)) }
+    finally { setBusy(false) }
   }
 
   const toggleMic = () => {
@@ -78,6 +95,29 @@ export default function AiPage() {
           {busy && <p className="pl-10 text-sm text-slate-400">AI yosikkudhu…</p>}
           <div ref={bottomRef} />
         </div>
+        {preview && (
+          <div className="border-t border-amber-200 bg-amber-50 px-4 py-3">
+            <p className="mb-2 text-xs font-bold uppercase tracking-wide text-amber-700">Expense preview — confirm pannunga</p>
+            <div className="grid gap-2 sm:grid-cols-[1fr_120px_150px_130px]">
+              <input className="input" value={preview.title} aria-label="Title"
+                onChange={(e) => setPreview({ ...preview, title: e.target.value })} />
+              <input className="input" type="number" min="0" step="0.01" value={preview.amount} aria-label="Amount"
+                onChange={(e) => setPreview({ ...preview, amount: e.target.value })} />
+              <select className="input" value={preview.category} aria-label="Category"
+                onChange={(e) => setPreview({ ...preview, category: e.target.value })}>
+                {['Vegetables', 'Rice', 'Groceries', 'Chicken / Meat', 'Milk', 'Eggs', 'Cooking Oil', 'Gas Cylinder', 'Snacks', 'Other'].map((c) => <option key={c}>{c}</option>)}
+              </select>
+              <select className="input" value={preview.payment_source} aria-label="Payment source"
+                onChange={(e) => setPreview({ ...preview, payment_source: e.target.value })}>
+                <option>Room Fund</option><option>Personal</option>
+              </select>
+            </div>
+            <div className="mt-3 flex gap-2">
+              <button onClick={confirmPreview} disabled={busy} className="btn-green">✅ Confirm &amp; add</button>
+              <button onClick={() => setPreview(null)} className="btn-ghost">Cancel</button>
+            </div>
+          </div>
+        )}
         <div className="flex flex-wrap gap-2 border-t border-slate-100 px-4 pt-3">
           {SUGGESTIONS.map((s) => (
             <button key={s} onClick={() => ask(s)} className="rounded-full border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-600 hover:border-amber-400 hover:text-navy-900">
