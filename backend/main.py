@@ -6,6 +6,8 @@ Docs: http://localhost:8000/docs
 Base path for the API is /api; errors are {"detail": "..."}.
 Auth is a Bearer JWT from POST /api/auth/register or /api/auth/login.
 """
+import hashlib
+import hmac
 import logging
 import os
 import secrets
@@ -42,6 +44,7 @@ from models import (
     NotificationRead,
     ShoppingItem,
     AppSetting,
+    EmailOtp,
     Notification,
     PushSubscription,
     Room,
@@ -174,18 +177,40 @@ def rate_limit(request: Request, bucket: str, limit: int, window_secs: int = 300
 _EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 
 
+def _validate_email(v: str) -> str:
+    v = v.strip().lower()
+    if not _EMAIL_RE.match(v):
+        raise ValueError("Invalid email address")
+    return v
+
+
+class SendOtpIn(BaseModel):
+    email: str
+
+    @field_validator("email")
+    @classmethod
+    def _email(cls, v: str) -> str:
+        return _validate_email(v)
+
+
 class RegisterIn(BaseModel):
     name: str = Field(min_length=1, max_length=100)
     email: str
     password: str = Field(min_length=8, max_length=72)
     phone: Optional[str] = Field(default=None, max_length=20)
+    otp: str = Field(min_length=6, max_length=6)
 
     @field_validator("email")
     @classmethod
     def _email(cls, v: str) -> str:
-        v = v.strip().lower()
-        if not _EMAIL_RE.match(v):
-            raise ValueError("Invalid email address")
+        return _validate_email(v)
+
+    @field_validator("otp")
+    @classmethod
+    def _otp(cls, v: str) -> str:
+        v = v.strip()
+        if len(v) != 6 or not v.isdigit():
+            raise ValueError("Enter the 6-digit code sent to your email")
         return v
 
     @field_validator("password")
@@ -704,11 +729,135 @@ def health():
     return {"status": "ok", "app": "RoomMate"}
 
 
+# --------------------------------------------------------------------------
+# Email OTP verification (registration)
+# --------------------------------------------------------------------------
+OTP_EXPIRY_MINUTES = 10
+OTP_MAX_ATTEMPTS = 5
+
+
+def _otp_hash(email: str, code: str) -> str:
+    return hashlib.sha256(f"{JWT_SECRET}:{email}:{code}".encode()).hexdigest()
+
+
+def send_otp_email(email: str, code: str) -> None:
+    """Send the verification code via Brevo. Raises HTTPException on
+    missing config (503) or delivery failure (502); never leaks the code."""
+    api_key = os.getenv("BREVO_API_KEY", "")
+    if not api_key:
+        raise HTTPException(status_code=503,
+                            detail="Email service not configured")
+    sender = os.getenv("EMAIL_FROM", "rmarulbabu@gmail.com")
+    body = _json.dumps({
+        "sender": {"name": "RoomMate", "email": sender},
+        "to": [{"email": email}],
+        "subject": "Your RoomMate verification code",
+        "textContent": (
+            f"Your RoomMate verification code is {code}.\n\n"
+            f"It expires in {OTP_EXPIRY_MINUTES} minutes. "
+            "If you did not request this, you can ignore this email."
+        ),
+        "htmlContent": (
+            "<p>Your RoomMate verification code is "
+            f"<strong style=\"font-size:20px\">{code}</strong>.</p>"
+            f"<p>It expires in {OTP_EXPIRY_MINUTES} minutes. "
+            "If you did not request this, you can ignore this email.</p>"
+        ),
+    }).encode()
+    req = urllib.request.Request(
+        "https://api.brevo.com/v3/smtp/email",
+        data=body,
+        method="POST",
+        headers={
+            "api-key": api_key,
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            if resp.status >= 300:
+                raise HTTPException(
+                    status_code=502,
+                    detail="Could not send verification email. Try again.")
+    except HTTPException:
+        raise
+    except Exception:
+        logger.exception("Brevo OTP email failed")
+        raise HTTPException(
+            status_code=502,
+            detail="Could not send verification email. Try again.")
+
+
+@app.post("/api/auth/send-otp")
+def send_otp(payload: SendOtpIn, request: Request, db: Session = Depends(get_db)):
+    rate_limit(request, "send-otp", 10)
+    if db.query(User).filter(User.email == payload.email).first():
+        raise HTTPException(status_code=409,
+                            detail="Email already registered. Login instead.")
+    code = f"{secrets.randbelow(1000000):06d}"
+    # Send first: if email is not configured / delivery fails, no code
+    # is stored and any previous code stays valid.
+    send_otp_email(payload.email, code)
+    # Invalidate previous codes for this email + purpose.
+    db.query(EmailOtp).filter(
+        EmailOtp.email == payload.email,
+        EmailOtp.purpose == "register",
+    ).delete(synchronize_session=False)
+    db.add(EmailOtp(
+        email=payload.email,
+        code_hash=_otp_hash(payload.email, code),
+        purpose="register",
+        expires_at=datetime.now(timezone.utc).replace(tzinfo=None)
+        + timedelta(minutes=OTP_EXPIRY_MINUTES),
+        attempts=0,
+    ))
+    db.commit()
+    return {"message": "Verification code sent to your email",
+            "expires_in": OTP_EXPIRY_MINUTES * 60}
+
+
+def _verify_registration_otp(db: Session, email: str, code: str) -> None:
+    """Validate the OTP; on success delete it. Raises HTTPException."""
+    row = (
+        db.query(EmailOtp)
+        .filter(EmailOtp.email == email, EmailOtp.purpose == "register")
+        .order_by(EmailOtp.id.desc())
+        .first()
+    )
+    if not row:
+        raise HTTPException(
+            status_code=400,
+            detail="Request a verification code first, then enter it here.")
+    expires_at = row.expires_at
+    if expires_at.tzinfo is not None:
+        expires_at = expires_at.replace(tzinfo=None)
+    if datetime.now(timezone.utc).replace(tzinfo=None) > expires_at:
+        db.delete(row)
+        db.commit()
+        raise HTTPException(
+            status_code=400,
+            detail="Verification code expired. Request a new code.")
+    if row.attempts >= OTP_MAX_ATTEMPTS:
+        raise HTTPException(
+            status_code=400,
+            detail="Too many wrong attempts. Request a new code.")
+    if not hmac.compare_digest(row.code_hash, _otp_hash(email, code)):
+        row.attempts += 1
+        db.commit()
+        raise HTTPException(status_code=400,
+                            detail="Incorrect verification code. Check and try again.")
+    db.query(EmailOtp).filter(
+        EmailOtp.email == email, EmailOtp.purpose == "register",
+    ).delete(synchronize_session=False)
+
+
 @app.post("/api/auth/register", status_code=201)
 def register(payload: RegisterIn, request: Request, db: Session = Depends(get_db)):
     rate_limit(request, "register", 10)
     if db.query(User).filter(User.email == payload.email).first():
         raise HTTPException(status_code=409, detail="Email already registered")
+    _verify_registration_otp(db, payload.email, payload.otp)
     user = User(
         name=payload.name,
         email=payload.email,

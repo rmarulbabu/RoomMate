@@ -4,6 +4,7 @@ import { Home, Loader2 } from 'lucide-react'
 import { useAuth } from '../context/AuthContext'
 import { useToast } from '../context/ToastContext'
 import { errMsg } from '../utils/format'
+import api from '../api/client'
 
 function Shell({ title, subtitle, children, footer }) {
   return (
@@ -98,11 +99,38 @@ export function LoginPage() {
 
 export function RegisterPage() {
   const { register } = useAuth(); const toast = useToast(); const navigate = useNavigate()
-  const [form, setForm] = useState({ name: '', email: '', phone: '', password: '' }); const [busy, setBusy] = useState(false)
-  const submit = async (e) => {
-    e.preventDefault(); setBusy(true)
+  const [form, setForm] = useState({ name: '', email: '', phone: '', password: '', otp: '' })
+  const [busy, setBusy] = useState(false)
+  const [sending, setSending] = useState(false)
+  const [codeSentTo, setCodeSentTo] = useState('')
+  const [countdown, setCountdown] = useState(0)
+
+  useEffect(() => {
+    if (countdown <= 0) return
+    const t = setTimeout(() => setCountdown((c) => c - 1), 1000)
+    return () => clearTimeout(t)
+  }, [countdown])
+
+  const sendCode = async () => {
+    const email = form.email.trim().toLowerCase()
+    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) { toast.error('Enter a valid email address first.'); return }
+    setSending(true)
     try {
-      const payload = { name: form.name.trim(), email: form.email.trim(), password: form.password }
+      await api.post('/auth/send-otp', { email })
+      setCodeSentTo(email); setCountdown(60)
+      toast.success('Verification code sent. Check your email inbox.')
+    } catch (err) { toast.error(errMsg(err, 'Could not send the code. Try again.')) }
+    finally { setSending(false) }
+  }
+
+  const submit = async (e) => {
+    e.preventDefault()
+    if (!codeSentTo) { toast.error('Tap "Send code" and enter the code from your email first.'); return }
+    if (codeSentTo !== form.email.trim().toLowerCase()) { toast.error('Email changed — send a new code to this email.'); return }
+    if (!/^\d{6}$/.test(form.otp.trim())) { toast.error('Enter the 6-digit code sent to your email.'); return }
+    setBusy(true)
+    try {
+      const payload = { name: form.name.trim(), email: form.email.trim(), password: form.password, otp: form.otp.trim() }
       if (form.phone.trim()) payload.phone = form.phone.trim()
       const u = await register(payload); toast.success('Account created! Now set up your room.'); goNext(u, navigate)
     } catch (err) { toast.error(errMsg(err, 'Registration failed.')) }
@@ -114,9 +142,21 @@ export function RegisterPage() {
       footer={<>Already have an account? <Link to="/login" className="font-semibold text-brand-700 hover:underline">Login</Link></>}>
       <form onSubmit={submit} className="space-y-4">
         <div><label className="label">Full name</label><input required className="input" placeholder="Your name" value={form.name} onChange={set('name')} /></div>
-        <div><label className="label">Email</label><input type="email" required className="input" placeholder="you@example.com" value={form.email} onChange={set('email')} /></div>
+        <div><label className="label">Email</label>
+          <div className="flex gap-2">
+            <input type="email" required className="input flex-1" placeholder="you@example.com" value={form.email} onChange={set('email')} />
+            <button type="button" onClick={sendCode} disabled={sending || countdown > 0} className="btn-ghost shrink-0 whitespace-nowrap">
+              {sending && <Loader2 size={15} className="animate-spin" />}
+              {countdown > 0 ? `Resend in ${countdown}s` : codeSentTo ? 'Resend code' : 'Send code'}
+            </button>
+          </div>
+          {codeSentTo && <p className="mt-1.5 text-xs text-slate-500">Code sent to {codeSentTo}. It expires in 10 minutes.</p>}
+        </div>
+        <div><label className="label">Verification code</label>
+          <input required inputMode="numeric" autoComplete="one-time-code" maxLength={6} className="input tracking-[0.3em]" placeholder="6-digit code" value={form.otp}
+            onChange={(e) => setForm({ ...form, otp: e.target.value.replace(/\D/g, '').slice(0, 6) })} /></div>
         <div><label className="label">Phone <span className="normal-case text-slate-400">(optional)</span></label><input className="input" placeholder="+91 …" value={form.phone} onChange={set('phone')} /></div>
-        <div><label className="label">Password</label><input type="password" required minLength={6} className="input" placeholder="At least 6 characters" value={form.password} onChange={set('password')} /></div>
+        <div><label className="label">Password</label><input type="password" required minLength={8} className="input" placeholder="At least 8 characters, letters + numbers" value={form.password} onChange={set('password')} /></div>
         <button disabled={busy} className="btn-green w-full !py-3">{busy && <Loader2 size={17} className="animate-spin" />} Create account</button>
       </form>
       <GoogleButton />

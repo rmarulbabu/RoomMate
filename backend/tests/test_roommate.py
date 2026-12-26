@@ -15,9 +15,21 @@ os.environ.pop("PUSH_CRON_SECRET", None)
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from fastapi.testclient import TestClient  # noqa: E402
+import pytest  # noqa: E402
 import main  # noqa: E402
 
 client = TestClient(main.app)
+
+# Mock email delivery: capture codes instead of calling Brevo.
+SENT_CODES = {}
+_real_send_otp_email = main.send_otp_email
+main.send_otp_email = lambda email, code: SENT_CODES.__setitem__(email, code)
+
+
+@pytest.fixture(autouse=True)
+def _clear_rate_limits():
+    main._RATE_BUCKETS.clear()
+    yield
 TODAY = main.today_ist()
 MONTH = f"{TODAY.year:04d}-{TODAY.month:02d}"
 PREV = (TODAY.replace(day=1) - timedelta(days=1))
@@ -25,8 +37,11 @@ PREV_MONTH = f"{PREV.year:04d}-{PREV.month:02d}"
 
 
 def register(email, name="User"):
+    r = client.post("/api/auth/send-otp", json={"email": email})
+    assert r.status_code == 200, r.text
     r = client.post("/api/auth/register",
-                    json={"name": name, "email": email, "password": "pass1234"})
+                    json={"name": name, "email": email, "password": "pass1234",
+                          "otp": SENT_CODES[email]})
     assert r.status_code == 201, r.text
     return {"Authorization": f"Bearer {r.json()['token']}"}, r.json()["user"]["id"]
 
@@ -156,10 +171,12 @@ def test_permissions():
 
 def test_weak_password_and_rate_limit_shape():
     r = client.post("/api/auth/register", json={
-        "name": "Weak", "email": "weak@test.in", "password": "abcdefgh"})
+        "name": "Weak", "email": "weak@test.in", "password": "abcdefgh",
+        "otp": "123456"})
     assert r.status_code == 422  # no digit
     r = client.post("/api/auth/register", json={
-        "name": "Weak", "email": "weak2@test.in", "password": "abc123"})
+        "name": "Weak", "email": "weak2@test.in", "password": "abc123",
+        "otp": "123456"})
     assert r.status_code == 422  # too short
 
 
@@ -182,3 +199,104 @@ def test_push_daily_check_secret(monkeypatch):
     assert r.status_code == 200, r.text
     monkeypatch.delenv("PUSH_CRON_SECRET")
     assert client.post("/api/push/daily-check").status_code == 200
+
+
+# ---------------------------------------------------------------------------
+# Email OTP verification
+# ---------------------------------------------------------------------------
+def _register_payload(email, otp):
+    return {"name": "OTP User", "email": email,
+            "password": "pass1234", "otp": otp}
+
+
+def test_register_without_otp_rejected():
+    r = client.post("/api/auth/register", json={
+        "name": "No OTP", "email": "nootp@test.in", "password": "pass1234"})
+    assert r.status_code == 422
+    # OTP supplied but never requested -> 400, no account created.
+    r = client.post("/api/auth/register",
+                    json=_register_payload("nocode@test.in", "123456"))
+    assert r.status_code == 400
+    r = client.post("/api/auth/login", json={
+        "email": "nocode@test.in", "password": "pass1234"})
+    assert r.status_code == 401
+
+
+def test_send_otp_validation_and_unconfigured(monkeypatch):
+    r = client.post("/api/auth/send-otp", json={"email": "not-an-email"})
+    assert r.status_code == 422
+    # Already-registered email is refused before sending.
+    r = client.post("/api/auth/send-otp", json={"email": "admin@test.in"})
+    assert r.status_code == 409
+    # Without BREVO_API_KEY the real sender returns 503, leaking no code.
+    monkeypatch.setattr(main, "send_otp_email", _real_send_otp_email)
+    monkeypatch.delenv("BREVO_API_KEY", raising=False)
+    r = client.post("/api/auth/send-otp", json={"email": "fresh@test.in"})
+    assert r.status_code == 503
+    assert "fresh@test.in" not in SENT_CODES
+
+
+def test_otp_wrong_code_and_attempt_limit():
+    email = "wrong@test.in"
+    assert client.post("/api/auth/send-otp",
+                       json={"email": email}).status_code == 200
+    code = SENT_CODES[email]
+    wrong = "000000" if code != "000000" else "111111"
+    for _ in range(main.OTP_MAX_ATTEMPTS):
+        r = client.post("/api/auth/register",
+                        json=_register_payload(email, wrong))
+        assert r.status_code == 400, r.text
+    # Even the correct code is now refused.
+    r = client.post("/api/auth/register", json=_register_payload(email, code))
+    assert r.status_code == 400
+    assert "Too many" in r.json()["detail"]
+
+
+def test_otp_expired_code_rejected():
+    from datetime import datetime, timezone
+    from database import SessionLocal
+    from models import EmailOtp
+    email = "expired@test.in"
+    assert client.post("/api/auth/send-otp",
+                       json={"email": email}).status_code == 200
+    db = SessionLocal()
+    try:
+        row = db.query(EmailOtp).filter(EmailOtp.email == email).one()
+        row.expires_at = datetime.now(timezone.utc).replace(tzinfo=None) \
+            - timedelta(minutes=1)
+        db.commit()
+    finally:
+        db.close()
+    r = client.post("/api/auth/register",
+                    json=_register_payload(email, SENT_CODES[email]))
+    assert r.status_code == 400
+    assert "expired" in r.json()["detail"]
+
+
+def test_otp_resend_invalidates_old_and_success_deletes_code():
+    from database import SessionLocal
+    from models import EmailOtp
+    email = "resend@test.in"
+    assert client.post("/api/auth/send-otp",
+                       json={"email": email}).status_code == 200
+    old_code = SENT_CODES[email]
+    assert client.post("/api/auth/send-otp",
+                       json={"email": email}).status_code == 200
+    new_code = SENT_CODES[email]
+    if old_code != new_code:
+        r = client.post("/api/auth/register",
+                        json=_register_payload(email, old_code))
+        assert r.status_code == 400
+    r = client.post("/api/auth/register",
+                    json=_register_payload(email, new_code))
+    assert r.status_code == 201, r.text
+    # Code row is deleted after successful registration; login still works.
+    db = SessionLocal()
+    try:
+        assert db.query(EmailOtp).filter(
+            EmailOtp.email == email).count() == 0
+    finally:
+        db.close()
+    r = client.post("/api/auth/login", json={
+        "email": email, "password": "pass1234"})
+    assert r.status_code == 200

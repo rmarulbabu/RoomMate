@@ -235,3 +235,22 @@ class NotificationRead(Base, TimestampMixin):
     id = Column(Integer, primary_key=True, index=True)
     notification_id = Column(Integer, ForeignKey("notifications.id"), index=True, nullable=False)
     user_id = Column(Integer, ForeignKey("users.id"), index=True, nullable=False)
+
+
+class EmailOtp(Base):
+    """Email verification code (hashed) for registration.
+
+    Only the newest row per (email, purpose) is valid: sending a new
+    code deletes older rows, and a successful registration deletes the
+    row. ``expires_at``/``created_at`` are naive UTC datetimes.
+    """
+    __tablename__ = "email_otps"
+    __table_args__ = (Index("ix_email_otp_email_purpose", "email", "purpose"),)
+
+    id = Column(Integer, primary_key=True, index=True)
+    email = Column(String(255), index=True, nullable=False)
+    code_hash = Column(String(128), nullable=False)
+    purpose = Column(String(30), nullable=False, default="register")
+    expires_at = Column(DateTime, nullable=False)
+    attempts = Column(Integer, nullable=False, default=0)
+    created_at = Column(DateTime, default=_now, nullable=False)
