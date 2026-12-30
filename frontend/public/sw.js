@@ -8,7 +8,12 @@ self.addEventListener('push', e => {
   let data = { title: 'RoomMate', body: 'Innaiku expense add pannunga', url: '/expenses' };
   try { data = { ...data, ...e.data.json() }; } catch (_) {}
   e.waitUntil(self.registration.showNotification(data.title, {
-    body: data.body, icon: '/logo-192.png', badge: '/logo-192.png',
+    body: data.body,
+    // Large icon (left): full-colour premium logo.
+    icon: '/logo-512.png',
+    // Small badge (status bar / right): monochrome silhouette only.
+    // A colour logo here shows as a duplicate mini-logo on Android.
+    badge: '/badge-96.png',
     data: { url: data.url }, vibrate: [200, 100, 200],
   }));
 });
